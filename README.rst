@@ -1199,6 +1199,17 @@ define schemas, and leaves hand-written stubs alone. For a package it looks at e
 directory, which finds the stubs of deleted modules; for a single module only at that module's stub. ``--check``
 only reports out-of-date stubs and exits with 1, for use in CI.
 
+To keep the stubs out of the source tree, write them to a stub package with ``--output-dir``:
+
+.. code-block:: bash
+
+    python -m halogen.stubgen myapp --output-dir typings
+
+This writes ``typings/myapp-stubs/schemas.pyi`` and a ``typings/myapp-stubs/py.typed`` that marks the stub package
+``partial``, so type checkers read the modules without a stub from ``myapp`` itself. Add ``typings`` to the type
+checker's search path, for example ``search-path`` for pyrefly or ``stubPath`` for pyright. The ``-stubs`` name
+matters: a directory named ``typings/myapp`` would hide ``myapp`` from the type checker.
+
 
 Declaring a TypedDict
 ~~~~~~~~~~~~~~~~~~~~~

@@ -132,3 +132,52 @@ def test_import_modules_skips_modules_matching_exclude_pattern(make_package: Cal
 
     assert [module.__name__ for module in modules] == [package, f"{package}.schemas"]
 
+
+def test_write_stubs_writes_stub_into_stub_package_of_output_dir(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"api/schemas.py": SCHEMAS, "api/__init__.py": ""})
+    output_dir = tmp_path / "typings"
+
+    write_stubs(import_modules([package]), output_dir=output_dir)
+
+    assert (output_dir / f"{package}-stubs" / "api" / "schemas.pyi").is_file()
+    assert not (tmp_path / package / "api" / "schemas.pyi").exists()
+
+
+def test_write_stubs_removes_generated_stub_of_deleted_module_from_output_dir(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schemas.py": SCHEMAS})
+    output_dir = tmp_path / "typings"
+    stale = output_dir / f"{package}-stubs" / "deleted.pyi"
+    stale.parent.mkdir(parents=True)
+    stale.write_text(f"{HEADER}\nVALUE: int\n", encoding="utf-8")
+
+    changed = write_stubs(import_modules([package]), output_dir=output_dir)
+
+    assert stale in changed
+    assert not stale.exists()
+
+
+def test_write_stubs_marks_stub_package_in_output_dir_as_partial(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schemas.py": SCHEMAS})
+    output_dir = tmp_path / "typings"
+
+    write_stubs(import_modules([package]), output_dir=output_dir)
+
+    assert (output_dir / f"{package}-stubs" / "py.typed").read_text(encoding="utf-8") == "partial\n"
+
+
+def test_main_check_with_output_dir_passes_after_writing_stubs(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schemas.py": SCHEMAS})
+    output_dir = str(tmp_path / "typings")
+    main([package, "--output-dir", output_dir])
+
+    result = main([package, "--output-dir", output_dir, "--check"])
+
+    assert result == 0

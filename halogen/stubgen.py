@@ -2,9 +2,10 @@
 
 ``python -m halogen.stubgen mypackage`` imports every module of ``mypackage`` and writes a stub next to each module
 that defines schemas, for example ``mypackage/schemas.pyi`` next to ``mypackage/schemas.py``. Type checkers then
-know what ``Schema.deserialize`` returns, without a change to the schema modules themselves. The stubs sit next to
-their modules because pyrefly and ty, unlike pyright, do not combine a separate stub directory with the source
-package.
+know what ``Schema.deserialize`` returns, without a change to the schema modules themselves. With ``--output-dir DIR``
+the stubs go to a partial stub package instead, ``DIR/mypackage-stubs/schemas.pyi``; add ``DIR`` to the type
+checker's search path. Type checkers only combine a stub directory with the source package when it is named
+``<package>-stubs``, and the ``py.typed`` file marked ``partial`` lets them read modules without a stub from the source.
 
 A stub replaces its module for type checkers, so it declares every schema of the module and leaves all other names
 of the module ``Any``. A schema whose ``deserialize`` override may change the result deserializes to
@@ -53,13 +54,18 @@ def module_stub(module: ModuleType, stubbed_modules: Collection[str]) -> Optiona
     return _StubWriter(module, stubbed_modules).write()
 
 
-def write_stubs(modules: Sequence[ModuleType]) -> List[Path]:
+def write_stubs(modules: Sequence[ModuleType], output_dir: Optional[Path] = None) -> List[Path]:
     """Write the stubs for the modules and remove stubs this generator wrote earlier that are stale.
+
+    Args:
+        modules: The imported modules.
+        output_dir: Directory to write the stubs to as stub packages, for example ``typings/mypackage-stubs/``
+            for ``mypackage``. By default each stub is written next to its module.
 
     Returns:
         The stub files that were written, changed or removed.
     """
-    expected = _expected_stubs(modules)
+    expected = _expected_stubs(modules, output_dir)
     changed = []
     for path, source in expected.items():
         if not path.exists() or path.read_text(encoding="utf-8") != source:
@@ -67,7 +73,7 @@ def write_stubs(modules: Sequence[ModuleType]) -> List[Path]:
             path.write_text(source, encoding="utf-8")
             changed.append(path)
 
-    for path in _generated_stubs(modules):
+    for path in _generated_stubs(modules, output_dir):
         if path not in expected:
             path.unlink()
             changed.append(path)
@@ -75,13 +81,13 @@ def write_stubs(modules: Sequence[ModuleType]) -> List[Path]:
     return sorted(changed)
 
 
-def outdated_stubs(modules: Sequence[ModuleType]) -> List[Path]:
+def outdated_stubs(modules: Sequence[ModuleType], output_dir: Optional[Path] = None) -> List[Path]:
     """Return the stub files that ``write_stubs`` would write, change or remove."""
-    expected = _expected_stubs(modules)
+    expected = _expected_stubs(modules, output_dir)
     outdated = [
         path for path, source in expected.items() if not path.exists() or path.read_text(encoding="utf-8") != source
     ]
-    outdated.extend(path for path in _generated_stubs(modules) if path not in expected)
+    outdated.extend(path for path in _generated_stubs(modules, output_dir) if path not in expected)
     return sorted(outdated)
 
 
@@ -116,19 +122,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metavar="PATTERN",
         help="Skip modules whose dotted name matches this fnmatch pattern; repeatable.",
     )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        metavar="DIR",
+        help="Write the stubs to stub packages in DIR, such as DIR/mypackage-stubs/, instead of next to the modules.",
+    )
     parser.add_argument("--check", action="store_true", help="Only report out-of-date stubs; exit 1 if any.")
     arguments = parser.parse_args(argv)
 
     modules = import_modules(arguments.packages, arguments.exclude)
     if arguments.check:
-        outdated = outdated_stubs(modules)
+        outdated = outdated_stubs(modules, arguments.output_dir)
         for path in outdated:
             print(f"Out of date: {path}", file=sys.stderr)
         if outdated:
             print("Run `python -m halogen.stubgen` without --check to update the stubs.", file=sys.stderr)
         return 1 if outdated else 0
 
-    for path in write_stubs(modules):
+    for path in write_stubs(modules, arguments.output_dir):
         print(path)
     return 0
 
@@ -226,11 +238,31 @@ def _returns_super_result_unchanged(override: Any) -> bool:
     )
 
 
-def _stub_path(module: ModuleType) -> Path:
-    return Path(str(module.__file__)).with_suffix(".pyi")
+def _stub_package_dir(package: str, output_dir: Path) -> Path:
+    """Return the directory of a package inside the stub package of its top-level package."""
+    top, *rest = package.split(".")
+    return output_dir.joinpath(f"{top}-stubs", *rest)
 
 
-def _expected_stubs(modules: Sequence[ModuleType]) -> Dict[Path, str]:
+def _stub_path(module: ModuleType, output_dir: Optional[Path]) -> Path:
+    if output_dir is None:
+        return Path(str(module.__file__)).with_suffix(".pyi")
+    if hasattr(module, "__path__"):
+        return _stub_package_dir(module.__name__, output_dir) / "__init__.pyi"
+    package, _, name = module.__name__.rpartition(".")
+    return _stub_package_dir(package, output_dir) / f"{name}.pyi"
+
+
+def _stub_dirs(module: ModuleType, output_dir: Optional[Path]) -> List[Path]:
+    """Return the directories that hold the stubs of a package's modules."""
+    if not hasattr(module, "__path__"):
+        return []
+    if output_dir is None:
+        return [Path(directory) for directory in module.__path__]
+    return [_stub_package_dir(module.__name__, output_dir)]
+
+
+def _expected_stubs(modules: Sequence[ModuleType], output_dir: Optional[Path]) -> Dict[Path, str]:
     stubbed_modules = {
         module.__name__
         for module in modules
@@ -240,11 +272,17 @@ def _expected_stubs(modules: Sequence[ModuleType]) -> Dict[Path, str]:
     for module in modules:
         source = module_stub(module, stubbed_modules)
         if source is not None:
-            stubs[_stub_path(module)] = source
+            stubs[_stub_path(module, output_dir)] = source
+
+    if output_dir is not None:
+        # A partial stub package lets type checkers read the modules it has no stub for from the source package.
+        for top in {name.split(".")[0] for name in stubbed_modules}:
+            stubs[output_dir / f"{top}-stubs" / "py.typed"] = "partial\n"
+
     return stubs
 
 
-def _generated_stubs(modules: Sequence[ModuleType]) -> Iterator[Path]:
+def _generated_stubs(modules: Sequence[ModuleType], output_dir: Optional[Path]) -> Iterator[Path]:
     """Yield the stubs of the modules and packages that this generator wrote, leaving hand-written stubs alone.
 
     A package's whole directory is searched, which also finds the stubs of modules that were deleted. For a module
@@ -254,9 +292,9 @@ def _generated_stubs(modules: Sequence[ModuleType]) -> Iterator[Path]:
     for module in modules:
         if not getattr(module, "__file__", None):
             continue
-        candidates.add(_stub_path(module))
-        for directory in getattr(module, "__path__", []):
-            candidates.update(Path(directory).glob("*.pyi"))
+        candidates.add(_stub_path(module, output_dir))
+        for directory in _stub_dirs(module, output_dir):
+            candidates.update(directory.glob("*.pyi"))
 
     for path in sorted(candidates):
         if not path.is_file():
