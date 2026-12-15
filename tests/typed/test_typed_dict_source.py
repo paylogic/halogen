@@ -115,3 +115,29 @@ def test_typed_dict_source_adds_default_without_required_keys_of_nested_schema()
     source = typed_dict_source([Address, Shipment])
 
     assert "    address: Union[AddressData, dict]\n" in source
+
+
+def _recursive_tree(default: Any) -> Any:
+    class Tree(halogen.Schema):
+        name = halogen.Attr(halogen.types.String())
+
+    child = halogen.Attr(halogen.types.Nullable(Tree), default=default)
+    child.name = "child"
+    Tree.__attrs__["child"] = child
+    return Tree
+
+
+@pytest.mark.parametrize(
+    ("default", "annotation"),
+    [
+        (None, "Optional[TreeData]"),
+        ({"name": "leaf", "child": None}, "TreeData"),
+        ({"name": "leaf", "child": 1}, "Union[TreeData, dict]"),
+    ],
+)
+def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, annotation: str) -> None:
+    tree = _recursive_tree(default)
+
+    source = typed_dict_source([tree])
+
+    assert f"    child: {annotation}\n" in source

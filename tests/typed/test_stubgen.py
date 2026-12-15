@@ -66,7 +66,7 @@ def test_module_stub_refers_to_names_from_other_modules_and_marks_the_rest_any()
         class Colour(halogen.Schema[ColourData]): ...
 
 
-        class Normalised(halogen.Schema[dict[str, Any]]): ...
+        class Normalised(halogen.Schema[Any]): ...
 
 
         class Note(halogen.Schema[NoteData]): ...
@@ -117,12 +117,13 @@ def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchang
         "OutputPassedPositionally",
         "OutputUnpacked",
         "OutputInMapping",
+        "OutputSetInKwargs",
     ],
 )
-def test_module_stub_uses_plain_dict_when_override_may_change_result(schema: str) -> None:
+def test_module_stub_uses_any_when_override_may_change_result(schema: str) -> None:
     stub = module_stub(overrides, stubbed_modules={overrides.__name__})
 
-    assert f"class {schema}(halogen.Schema[dict[str, Any]]): ..." in stub
+    assert f"class {schema}(halogen.Schema[Any]): ..." in stub
 
 
 def test_module_stub_copies_typed_dicts_in_the_order_the_schemas_use_them() -> None:

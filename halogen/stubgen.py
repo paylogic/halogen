@@ -8,12 +8,14 @@ checker's search path. Type checkers only combine a stub directory with the sour
 ``<package>-stubs``, and the ``py.typed`` file marked ``partial`` lets them read modules without a stub from the source.
 
 A stub replaces its module for type checkers, so it declares every schema of the module and leaves all other names
-of the module ``Any``. A schema whose ``deserialize`` override may change the result deserializes to
-``dict[str, Any]``; an override that only reads the result of ``super().deserialize(...)`` and returns it keeps the
-TypedDict. A schema that declares a TypedDict with ``Schema[TypedDict]`` keeps it. Inheritance between schemas is not kept: every stubbed schema derives from ``halogen.Schema``.
+of the module ``Any``. A schema whose ``deserialize`` override may change the result deserializes to ``Any``; an
+override that only reads the result of ``super().deserialize(...)`` and returns it keeps the TypedDict. A schema that
+declares a TypedDict with ``Schema[TypedDict]`` keeps it. Inheritance between schemas is not kept: every stubbed
+schema derives from ``halogen.Schema``.
 
 Run it with ``--check`` in CI to fail when a stub is out of date. Importing a module runs it, so exclude modules
-with import side effects, such as WSGI entry points, with ``--exclude``; the stubs of excluded modules are left alone.
+with import side effects, such as WSGI entry points, with ``--exclude``. Excluding a package excludes its submodules
+too, and the stubs of excluded modules are left alone.
 A stub without the generated-file header is never overwritten.
 """
 
@@ -188,7 +190,10 @@ def _report_outdated(outdated: Sequence[Path]) -> int:
 
 
 def _is_excluded(name: str, exclude: Sequence[str]) -> bool:
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in exclude)
+    """Tell whether a module, or a package it is part of, matches an ``exclude`` pattern."""
+    parts = name.split(".")
+    packages = (".".join(parts[:length]) for length in range(1, len(parts) + 1))
+    return any(fnmatch.fnmatchcase(package, pattern) for package in packages for pattern in exclude)
 
 
 def _without_excluded(modules: Sequence[ModuleType], exclude: Sequence[str]) -> List[ModuleType]:
@@ -247,8 +252,20 @@ def _is_super_deserialize_call(node: Optional[ast.AST], kwargs_name: Optional[st
 
 
 def _kwargs_name(definition: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Optional[str]:
+    """Return the name of the override's ``**`` parameter when it is only ever passed on with ``**``.
+
+    Any other use, such as ``kwargs["output"] = ...``, may add ``output``, so the name is then not returned.
+    """
     kwarg = definition.args.kwarg
-    return kwarg.arg if kwarg is not None else None
+    if kwarg is None:
+        return None
+    passed_on = {
+        id(keyword.value) for node in ast.walk(definition) if isinstance(node, ast.Call) for keyword in node.keywords
+    }
+    for node in ast.walk(definition):
+        if isinstance(node, ast.Name) and node.id == kwarg.arg and id(node) not in passed_on:
+            return None
+    return kwarg.arg
 
 
 def _super_result_names(definition: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Set[str]:
@@ -460,7 +477,7 @@ class _StubWriter:
         if typed_dict is not None:
             return [f"class {schema.__name__}(halogen.Schema[{self._class_name(typed_dict)}]): ..."]
         if _overrides_deserialize(schema):
-            return [f"class {schema.__name__}(halogen.Schema[dict[str, Any]]): ..."]
+            return [f"class {schema.__name__}(halogen.Schema[Any]): ..."]
 
         data_name = self._data_name(schema)
         lines = [f"class {data_name}(TypedDict):"]

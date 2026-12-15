@@ -193,3 +193,12 @@ class OutputInMapping(halogen.Schema):
     def deserialize(cls, value, **kwargs):
         extra = {"output": {}}
         return super().deserialize(value, **extra)
+
+
+class OutputSetInKwargs(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        kwargs["output"] = {}
+        return super().deserialize(value, **kwargs)

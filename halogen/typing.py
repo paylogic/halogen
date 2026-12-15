@@ -204,10 +204,7 @@ def _returned_type(attr: Attr) -> Any:
     if not hasattr(attr, "default") or returned is Any:
         return returned
 
-    default = attr.default
-    if any(default is container for container in _EMPTY_CONTAINERS):
-        # Calling a builtin container class has no side effects, and its value can be checked like any other.
-        default = default()
+    default = _default(attr)
 
     # A missing key returns the default without converting it, and the default replaces None.
     members = [member for member in _union_members(returned) if member is not _NONE]
@@ -223,6 +220,32 @@ def _returned_type(attr: Attr) -> Any:
     if not covered:
         members.append(default_type)
     return Union[tuple(members)]
+
+
+def _default(attr: Attr) -> Any:
+    default = attr.default
+    if any(default is container for container in _EMPTY_CONTAINERS):
+        # Calling a builtin container class has no side effects, and its value can be checked like any other.
+        return default()
+    return default
+
+
+def _attr_accepts(attr: Attr, value: Any) -> bool:
+    """Tell whether a value is of the type an attribute adds to the deserialized data.
+
+    Unlike ``_returned_type`` this does not check the attribute's default against its type, so a schema that nests
+    itself is only followed as deep as the value goes.
+    """
+    if not HalogenType.is_type(attr.attr_type):
+        return True
+    if _value_matches(value, attr.attr_type.deserialized_type()):
+        return True
+    if not hasattr(attr, "default"):
+        return False
+
+    default = _default(attr)
+    default_type = _callable_return_type(default) if callable(default) else type(default)
+    return default_type is Any or _value_matches(value, default_type)
 
 
 def _callable_return_type(default: Callable[[], Any]) -> Any:
@@ -261,10 +284,10 @@ def _value_matches(value: Any, annotation: Any) -> bool:
         return any(_value_matches(value, argument) for argument in arguments)
     if origin is Annotated:
         attrs = _deserialized_attrs(arguments[1])
-        return _items_match(
-            value,
-            {name: _returned_type(attr) for name, attr in attrs.items()},
-            {name for name, attr in attrs.items() if _always_returned(attr)},
+        return (
+            isinstance(value, dict)
+            and {name for name, attr in attrs.items() if _always_returned(attr)} <= value.keys()
+            and all(key in attrs and _attr_accepts(attrs[key], item) for key, item in value.items())
         )
     if is_typeddict(annotation):
         return _items_match(value, get_type_hints(annotation), _required_keys(annotation))

@@ -275,3 +275,13 @@ def test_outdated_stubs_skips_excluded_module_among_given_modules(
     outdated = outdated_stubs(import_modules([package]), exclude=[f"{package}.schema"])
 
     assert outdated == [tmp_path / package / "other.pyi"]
+
+
+def test_write_stubs_skips_submodules_of_excluded_package_among_given_modules(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"sub/__init__.py": "", "sub/schema.py": SCHEMAS, "other.py": SCHEMAS})
+
+    written = write_stubs(import_modules([package]), exclude=[f"{package}.sub"])
+
+    assert written == [tmp_path / package / "other.pyi"]
