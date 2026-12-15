@@ -1190,7 +1190,8 @@ Things to know:
   generator cannot see what it returns. The override may only read the result: passing it to any function, such as
   ``validate(result)``, or binding it to another name counts as a change, because the result may change through it.
   The same goes for an item of the result: ``result["tags"].append(...)``, or any other method call on an item,
-  counts as a change. Overrides in mixins count too.
+  counts as a change. Passing ``output`` to ``super().deserialize(...)`` makes it return ``None``, so that counts as a
+  change too. Overrides in mixins count as well.
 * Stubbed schemas derive from ``halogen.Schema``; inheritance between schemas is not kept.
 * A custom type is ``Any`` unless it declares what it deserializes to (see below).
 * Importing runs a module. Exclude modules with import side effects with ``--exclude PATTERN``. The generator leaves
@@ -1276,8 +1277,10 @@ It follows what ``deserialize`` does:
 * links are left out;
 * an attribute that is not required and has no default is ``NotRequired``;
 * a default replaces ``None`` and a missing key without being converted, so the type of the default replaces
-  ``None`` in the value type: ``Attr(Int(), default="unknown")`` is ``Union[int, str]``. For a callable default the
-  return annotation counts; a callable without one makes the value ``Any``.
+  ``None`` in the value type: ``Attr(Int(), default="unknown")`` is ``Union[int, str]``. The items of a container
+  default count too, so ``default=["unknown"]`` for a list of ints adds ``list``, and ``default={}`` for a schema with
+  required attributes adds ``dict``. For a callable default the return annotation counts; a callable without one
+  makes the value ``Any``.
 
 It cannot see what a schema changes by overriding ``deserialize``.
 

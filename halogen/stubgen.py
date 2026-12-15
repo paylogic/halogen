@@ -28,7 +28,7 @@ import sys
 import textwrap
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Type
+from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Type, Union
 
 from typing_extensions import get_type_hints, is_typeddict
 
@@ -83,7 +83,7 @@ def write_stubs(
         modules: The imported modules.
         output_dir: Directory to write the stubs to as stub packages, for example ``typings/mypackage-stubs/``
             for ``mypackage``. By default each stub is written next to its module.
-        exclude: ``fnmatch`` patterns of module names whose stubs are left alone, even when they look stale.
+        exclude: ``fnmatch`` patterns of module names whose stubs are neither written nor removed.
 
     Returns:
         The stub files that were written, changed or removed.
@@ -91,6 +91,7 @@ def write_stubs(
     Raises:
         HandWrittenStubError: A stub to write exists and was not written by this generator. Nothing is written.
     """
+    modules = _without_excluded(modules, exclude)
     expected = _expected_stubs(modules, output_dir)
     _refuse_hand_written(expected)
     changed = []
@@ -116,6 +117,7 @@ def outdated_stubs(
     Raises:
         HandWrittenStubError: A stub to write exists and was not written by this generator.
     """
+    modules = _without_excluded(modules, exclude)
     expected = _expected_stubs(modules, output_dir)
     _refuse_hand_written(expected)
     outdated = [
@@ -189,6 +191,10 @@ def _is_excluded(name: str, exclude: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in exclude)
 
 
+def _without_excluded(modules: Sequence[ModuleType], exclude: Sequence[str]) -> List[ModuleType]:
+    return [module for module in modules if not _is_excluded(module.__name__, exclude)]
+
+
 def _module_schemas(module: ModuleType) -> Iterator[Tuple[str, Any]]:
     for name, value in vars(module).items():
         if isinstance(value, _SchemaType) and value is not halogen.Schema:
@@ -214,7 +220,12 @@ def _overrides_deserialize(schema: Type[_Schema[Any]]) -> bool:
     return not all(_returns_super_result_unchanged(override) for override in overrides)
 
 
-def _is_super_deserialize_call(node: Optional[ast.AST]) -> bool:
+def _is_super_deserialize_call(node: Optional[ast.AST], kwargs_name: Optional[str]) -> bool:
+    """Tell whether a node calls ``super().deserialize(value, ...)`` so that it returns the deserialized data.
+
+    Passing ``output`` makes it return None, so a call that passes it, or may pass it through ``*args`` or a
+    ``**`` mapping other than the override's own keyword arguments ``kwargs_name``, does not count.
+    """
     return (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -222,10 +233,25 @@ def _is_super_deserialize_call(node: Optional[ast.AST]) -> bool:
         and isinstance(node.func.value, ast.Call)
         and isinstance(node.func.value.func, ast.Name)
         and node.func.value.func.id == "super"
+        and len(node.args) == 1
+        and not isinstance(node.args[0], ast.Starred)
+        and all(
+            (
+                keyword.arg != "output"
+                if keyword.arg is not None
+                else isinstance(keyword.value, ast.Name) and keyword.value.id == kwargs_name
+            )
+            for keyword in node.keywords
+        )
     )
 
 
-def _super_result_names(definition: ast.AST) -> Set[str]:
+def _kwargs_name(definition: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Optional[str]:
+    kwarg = definition.args.kwarg
+    return kwarg.arg if kwarg is not None else None
+
+
+def _super_result_names(definition: Union[ast.FunctionDef, ast.AsyncFunctionDef]) -> Set[str]:
     """Return the names that are only ever bound to the result of ``super().deserialize(...)``."""
     trusted_bindings = {
         id(node.targets[0])
@@ -233,7 +259,7 @@ def _super_result_names(definition: ast.AST) -> Set[str]:
         if isinstance(node, ast.Assign)
         and len(node.targets) == 1
         and isinstance(node.targets[0], ast.Name)
-        and _is_super_deserialize_call(node.value)
+        and _is_super_deserialize_call(node.value, _kwargs_name(definition))
     }
     trusted: Dict[str, bool] = {}
     for node in ast.walk(definition):
@@ -279,9 +305,11 @@ def _returns_super_result_unchanged(override: Any) -> bool:
     except (OSError, TypeError):
         return False
     body = ast.parse(source).body
-    if len(body) != 1 or not isinstance(body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if len(body) != 1:
         return False
     [definition] = body
+    if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
 
     results = _super_result_names(definition)
     parents = {child: parent for parent in ast.walk(definition) for child in ast.iter_child_nodes(parent)}
@@ -294,7 +322,8 @@ def _returns_super_result_unchanged(override: Any) -> bool:
 
     returns = [node for node in ast.walk(definition) if isinstance(node, ast.Return)]
     return bool(returns) and all(
-        _is_super_deserialize_call(node.value) or (isinstance(node.value, ast.Name) and node.value.id in results)
+        _is_super_deserialize_call(node.value, _kwargs_name(definition))
+        or (isinstance(node.value, ast.Name) and node.value.id in results)
         for node in returns
     )
 

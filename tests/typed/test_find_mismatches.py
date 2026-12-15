@@ -216,6 +216,10 @@ def _unknown() -> str:
         pytest.param(
             halogen.Attr(halogen.types.List(halogen.types.Int()), default=list), List[int], id="class-default"
         ),
+        pytest.param(
+            halogen.Attr(halogen.types.List(halogen.types.Int()), default=[1]), List[int], id="container-default"
+        ),
+        pytest.param(halogen.Attr(Person, default={"name": "Roald", "age": 1}), PersonData, id="typed-dict-default"),
     ],
 )
 def test_find_mismatches_includes_default_in_returned_type(attr: halogen.Attr, annotation: Any) -> None:
@@ -226,12 +230,32 @@ def test_find_mismatches_includes_default_in_returned_type(attr: halogen.Attr, a
     assert mismatches == []
 
 
-def test_find_mismatches_reports_default_of_other_type_than_attribute() -> None:
-    schema = _single_value_schema(halogen.Attr(halogen.types.Int(), default="unknown"), int)
+@pytest.mark.parametrize(
+    ("attr", "annotation", "returned"),
+    [
+        pytest.param(halogen.Attr(halogen.types.Int(), default="unknown"), int, "Union[int, str]", id="other-type"),
+        pytest.param(
+            halogen.Attr(halogen.types.List(halogen.types.Int()), default=["unknown"]),
+            List[int],
+            "Union[list[int], list]",
+            id="container-with-items-of-other-type",
+        ),
+        pytest.param(
+            halogen.Attr(Person, default={}), PersonData, "Union[PersonData, dict]", id="typed-dict-without-keys"
+        ),
+        pytest.param(
+            halogen.Attr(Person, default=dict), PersonData, "Union[PersonData, dict]", id="typed-dict-from-class"
+        ),
+    ],
+)
+def test_find_mismatches_reports_default_not_matching_attribute_type(
+    attr: halogen.Attr, annotation: Any, returned: str
+) -> None:
+    schema = _single_value_schema(attr, annotation)
 
     [mismatch] = find_mismatches(schema)
 
-    assert mismatch.endswith("but Value returns Union[int, str].")
+    assert mismatch.endswith(f"but Value returns {returned}.")
 
 
 PersonDataT = TypeVar("PersonDataT", bound=NameOnlyData)

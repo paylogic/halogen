@@ -15,7 +15,7 @@ import importlib
 import inspect
 import sys
 import types
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Type, Union
+from typing import AbstractSet, Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Type, Union
 
 import typing_extensions
 from typing_extensions import (
@@ -34,6 +34,7 @@ from halogen.types import Type as HalogenType, resolve_type_argument
 _NONE = type(None)
 # The type of `X | Y` unions, from Python 3.10.
 _UNION_TYPE = getattr(types, "UnionType", Union)
+_EMPTY_CONTAINERS = (list, dict, set, frozenset, tuple)
 # From typing_extensions 4.9.
 _READ_ONLY = getattr(typing_extensions, "ReadOnly", Annotated)
 
@@ -200,24 +201,32 @@ def _returned_type(attr: Attr) -> Any:
     if not HalogenType.is_type(attr.attr_type):
         return Any
     returned = attr.attr_type.deserialized_type()
-    if not hasattr(attr, "default"):
+    if not hasattr(attr, "default") or returned is Any:
         return returned
 
-    default_type = _default_type(attr.default)
-    if returned is Any or default_type is Any:
-        return Any
+    default = attr.default
+    if any(default is container for container in _EMPTY_CONTAINERS):
+        # Calling a builtin container class has no side effects, and its value can be checked like any other.
+        default = default()
 
     # A missing key returns the default without converting it, and the default replaces None.
     members = [member for member in _union_members(returned) if member is not _NONE]
-    if not any(_is_covered_by(default_type, member) for member in members):
+    if callable(default):
+        default_type = _callable_return_type(default)
+        if default_type is Any:
+            return Any
+        covered = any(_is_type_covered_by(default_type, member) for member in members)
+    else:
+        default_type = type(default)
+        covered = any(_value_matches(default, member) for member in members)
+
+    if not covered:
         members.append(default_type)
     return Union[tuple(members)]
 
 
-def _default_type(default: Any) -> Any:
-    """Return the type of the value an attribute's default stands for; ``Any`` when a callable does not declare it."""
-    if not callable(default):
-        return type(default)
+def _callable_return_type(default: Callable[[], Any]) -> Any:
+    """Return what a callable default returns; ``Any`` when it does not declare it."""
     if isinstance(default, type):
         return default
     try:
@@ -230,17 +239,57 @@ def _union_members(annotation: Any) -> Sequence[Any]:
     return get_args(annotation) if _origin(annotation) is Union else (annotation,)
 
 
-def _is_covered_by(default_type: Any, member: Any) -> bool:
-    """Tell whether every value of the default's type is a value of a member of the attribute type."""
+def _is_type_covered_by(default_type: Any, member: Any) -> bool:
+    """Tell whether every value of the default's type is a value of a member of the attribute type.
+
+    Only plain classes are compared: the items of a container type and the keys of a TypedDict are not known.
+    """
     if default_type == member:
         return True
-    if get_origin(member) is Annotated:
-        member = get_args(member)[0]
-    runtime_class = get_origin(member) or member
-    if is_typeddict(runtime_class):
-        runtime_class = dict
+    if get_args(member) or is_typeddict(member):
+        return False
+    return isinstance(default_type, type) and isinstance(member, type) and issubclass(default_type, member)
+
+
+def _value_matches(value: Any, annotation: Any) -> bool:
+    """Tell whether a value, such as a default, is of the type an annotation describes, items and keys included."""
+    if annotation is Any:
+        return True
+    origin = _origin(annotation)
+    arguments = get_args(annotation)
+    if origin is Union:
+        return any(_value_matches(value, argument) for argument in arguments)
+    if origin is Annotated:
+        attrs = _deserialized_attrs(arguments[1])
+        return _items_match(
+            value,
+            {name: _returned_type(attr) for name, attr in attrs.items()},
+            {name for name, attr in attrs.items() if _always_returned(attr)},
+        )
+    if is_typeddict(annotation):
+        return _items_match(value, get_type_hints(annotation), _required_keys(annotation))
+    if origin is None:
+        return isinstance(annotation, type) and isinstance(value, annotation)
+
+    if not isinstance(origin, type) or not isinstance(value, origin):
+        return False
+    if isinstance(value, dict) and len(arguments) == 2:
+        key_type, value_type = arguments
+        return all(_value_matches(key, key_type) and _value_matches(item, value_type) for key, item in value.items())
+    if isinstance(value, tuple):
+        if len(arguments) == 2 and arguments[1] is Ellipsis:
+            return all(_value_matches(item, arguments[0]) for item in value)
+        return len(value) == len(arguments) and all(map(_value_matches, value, arguments))
+    if isinstance(value, (list, set, frozenset)) and len(arguments) == 1:
+        return all(_value_matches(item, arguments[0]) for item in value)
+    return False
+
+
+def _items_match(value: Any, hints: Mapping[str, Any], required_keys: AbstractSet[str]) -> bool:
     return (
-        isinstance(default_type, type) and isinstance(runtime_class, type) and issubclass(default_type, runtime_class)
+        isinstance(value, dict)
+        and required_keys <= value.keys()
+        and all(key in hints and _value_matches(item, hints[key]) for key, item in value.items())
     )
 
 

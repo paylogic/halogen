@@ -159,3 +159,37 @@ class ItemIterated(halogen.Schema):
         for tags in result["tags"]:
             tags.append(123)
         return result
+
+
+class OutputPassed(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        return super().deserialize(value, output={})
+
+
+class OutputPassedPositionally(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, {})
+        return result
+
+
+class OutputUnpacked(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        return super().deserialize(value, **{"output": {}})
+
+
+class OutputInMapping(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        extra = {"output": {}}
+        return super().deserialize(value, **extra)

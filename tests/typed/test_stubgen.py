@@ -113,6 +113,10 @@ def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchang
         "GotItemMutated",
         "FallbackMutated",
         "ItemIterated",
+        "OutputPassed",
+        "OutputPassedPositionally",
+        "OutputUnpacked",
+        "OutputInMapping",
     ],
 )
 def test_module_stub_uses_plain_dict_when_override_may_change_result(schema: str) -> None:

@@ -106,3 +106,12 @@ def test_typed_dict_source_renders_union_operator_like_typing_union(annotation: 
     source = typed_dict_source([Value])
 
     assert f"    value: {rendered}\n" in source
+
+
+def test_typed_dict_source_adds_default_without_required_keys_of_nested_schema() -> None:
+    class Shipment(halogen.Schema):
+        address = halogen.Attr(Address, default={})
+
+    source = typed_dict_source([Address, Shipment])
+
+    assert "    address: Union[AddressData, dict]\n" in source

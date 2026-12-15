@@ -255,3 +255,23 @@ def test_write_stubs_writes_stub_of_top_level_module_into_its_own_stub_package(
     written = write_stubs(import_modules([name]), output_dir=output_dir)
 
     assert written == [output_dir / f"{name}-stubs" / "__init__.pyi", output_dir / f"{name}-stubs" / "py.typed"]
+
+
+def test_write_stubs_skips_excluded_module_among_given_modules(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schema.py": SCHEMAS, "other.py": SCHEMAS})
+
+    written = write_stubs(import_modules([package]), exclude=[f"{package}.schema"])
+
+    assert written == [tmp_path / package / "other.pyi"]
+
+
+def test_outdated_stubs_skips_excluded_module_among_given_modules(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schema.py": SCHEMAS, "other.py": SCHEMAS})
+
+    outdated = outdated_stubs(import_modules([package]), exclude=[f"{package}.schema"])
+
+    assert outdated == [tmp_path / package / "other.pyi"]
