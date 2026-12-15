@@ -7,6 +7,8 @@ Changelog
 * Typed deserialization: ``Schema[TypedDict]`` makes ``Schema.deserialize`` return that ``TypedDict`` for type
   checkers, and ``Type[T]`` declares what a type deserializes to.
 * Added ``Type.deserialized_type()``.
+* Added ``python -m halogen.stubgen``, which writes type stubs that type what the schemas of a package deserialize,
+  without changes to the schemas.
 * Added ``halogen.typing``: ``find_mismatches`` checks a schema against its ``TypedDict``, and
   ``python -m halogen.typing <module>`` writes ``TypedDict`` classes for a module's schemas.
 * Ship ``py.typed``.

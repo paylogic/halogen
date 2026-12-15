@@ -14,7 +14,7 @@ import argparse
 import importlib
 import inspect
 import sys
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Type, Union
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Type, Union
 
 from typing_extensions import Annotated, get_args, get_origin, get_type_hints
 
@@ -33,13 +33,18 @@ def declared_typed_dict(schema: Type[_Schema[Any]]) -> Optional[type]:
     return None if typed_dict is Any else typed_dict
 
 
-def render(annotation: Any, schema_names: Mapping[type, str] = {}) -> str:
-    """Return the source code for a type annotation, using bare class names.
+def render(
+    annotation: Any,
+    schema_names: Mapping[type, str] = {},
+    class_name: Optional[Callable[[type], str]] = None,
+) -> str:
+    """Return the source code for a type annotation.
 
     Args:
         annotation: The annotation to render.
         schema_names: Names to use for the data of schemas that declare no TypedDict; any other such schema is
             rendered as ``dict[str, Any]``.
+        class_name: Returns the name to write for a class; the bare class name by default.
     """
     if annotation is _NONE:
         return "None"
@@ -48,18 +53,20 @@ def render(annotation: Any, schema_names: Mapping[type, str] = {}) -> str:
 
     origin = get_origin(annotation)
     if origin is None:
+        if class_name is not None and isinstance(annotation, type):
+            return class_name(annotation)
         return getattr(annotation, "__name__", repr(annotation))
 
     arguments = get_args(annotation)
     if origin is Annotated:
         dict_type, schema = arguments
-        return schema_names.get(schema) or render(dict_type)
+        return schema_names.get(schema) or render(dict_type, schema_names, class_name)
     if origin is Union and len(arguments) == 2 and _NONE in arguments:
         [nested] = [argument for argument in arguments if argument is not _NONE]
-        return f"Optional[{render(nested, schema_names)}]"
+        return f"Optional[{render(nested, schema_names, class_name)}]"
 
     name = "Union" if origin is Union else origin.__name__
-    return f"{name}[{', '.join(render(argument, schema_names) for argument in arguments)}]"
+    return f"{name}[{', '.join(render(argument, schema_names, class_name) for argument in arguments)}]"
 
 
 def find_mismatches(schema: Type[_Schema[Any]]) -> List[str]:

@@ -2,7 +2,7 @@
 
 import inspect
 from collections import OrderedDict, namedtuple
-from typing import Any, Dict, Iterable, Optional, Type, TypeVar, Union, cast, overload
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Type, TypeVar, Union, cast, overload
 
 from cached_property import cached_property
 from typing_extensions import Annotated
@@ -132,6 +132,17 @@ class Attr(object):
 
         self.creation_counter = Attr.creation_counter
         Attr.creation_counter += 1
+
+    if TYPE_CHECKING:
+        # The schema metaclass removes attributes from the class, so this only tells type checkers that the first
+        # parameter of a getter defined in a schema body is the serialized object, not a schema instance.
+        @overload
+        def __get__(self, obj: None, objtype: Optional[type] = None) -> "Attr": ...
+
+        @overload
+        def __get__(self, obj: object, objtype: Optional[type] = None) -> Any: ...
+
+        def __get__(self, obj: Optional[object], objtype: Optional[type] = None) -> Any: ...
 
     @property
     def compartment(self):
@@ -419,6 +430,11 @@ class _Schema(types.Type[D]):
 
     __attrs__: "OrderedDict[str, Attr]"
     __class_attrs__: "OrderedDict[str, Attr]"
+
+    if TYPE_CHECKING:
+        # Schemas are not instantiated. A getter defined in a schema body receives the serialized object as its
+        # first parameter, which type checkers take for a schema instance, so let any attribute of it be Any.
+        def __getattr__(self, name: str) -> Any: ...
 
     def __new__(cls, **kwargs: "Attr") -> "Type[_Schema[Dict[str, Any]]]":
         """Create schema from keyword arguments."""

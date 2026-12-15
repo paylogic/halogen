@@ -52,3 +52,24 @@ def test_schema_deserializes_to_its_typed_dict() -> None:
     assert_type(Person.deserialize({"name": "Ada"}), PersonData)
     assert_type(Person.deserialize({"name": "Ada"}, output={}), None)
     assert_type(Person.serialize({"name": "Ada"}), Dict[str, Any])
+
+
+class Total:
+    def __init__(self, total: int) -> None:
+        self.total = total
+        self.not_a_schema_attribute = None
+
+
+class Order(halogen.Schema):
+    total = halogen.Attr(halogen.types.Int())
+
+    @halogen.attr(halogen.types.Int())
+    def doubled(order):
+        # A getter's first parameter is the serialized object, not the schema.
+        assert_type(order.total, Any)
+        assert_type(order.not_a_schema_attribute, Any)
+        return order.total * 2
+
+
+def test_schema_attribute_on_instance_is_any() -> None:
+    assert_type(Order.serialize(Total(1)), Dict[str, Any])
