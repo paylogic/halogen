@@ -4,7 +4,7 @@ A schema declares its TypedDict with ``class Person(halogen.Schema[PersonData])`
 ``Person.deserialize`` returns, but they cannot check that ``PersonData`` matches the attributes of ``Person``.
 ``find_mismatches`` checks that at runtime, for use in a test, and ``typed_dict_source`` writes a first version of
 the TypedDicts. Both follow what ``Schema.deserialize`` does: links are skipped, an attribute without a default that
-is not required may be left out, and a default replaces ``None``.
+is not required may be left out, and a default, unconverted, replaces ``None`` and a missing key.
 
 Declare TypedDicts with ``typing_extensions.TypedDict`` so ``NotRequired`` keys are known on Python 3.9 and 3.10.
 Neither function can see changes a schema makes by overriding ``deserialize``.
@@ -14,14 +14,28 @@ import argparse
 import importlib
 import inspect
 import sys
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Type, Union
+import types
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Type, Union
 
-from typing_extensions import Annotated, get_args, get_origin, get_type_hints
+import typing_extensions
+from typing_extensions import (
+    Annotated,
+    NotRequired,
+    Required,
+    get_args,
+    get_origin,
+    get_type_hints,
+    is_typeddict,
+)
 
 from halogen.schema import Attr, Link, Schema, _Schema, _SchemaType
 from halogen.types import Type as HalogenType, resolve_type_argument
 
 _NONE = type(None)
+# The type of `X | Y` unions, from Python 3.10.
+_UNION_TYPE = getattr(types, "UnionType", Union)
+# From typing_extensions 4.9.
+_READ_ONLY = getattr(typing_extensions, "ReadOnly", Annotated)
 
 
 def declared_typed_dict(schema: Type[_Schema[Any]]) -> Optional[type]:
@@ -51,7 +65,7 @@ def render(
     if annotation is Any:
         return "Any"
 
-    origin = get_origin(annotation)
+    origin = _origin(annotation)
     if origin is None:
         if class_name is not None and isinstance(annotation, type):
             return class_name(annotation)
@@ -80,6 +94,7 @@ def find_mismatches(schema: Type[_Schema[Any]]) -> List[str]:
         return [f"{schema.__name__} declares no TypedDict."]
 
     hints = get_type_hints(typed_dict)
+    required_keys = _required_keys(typed_dict)
     attrs = _deserialized_attrs(schema)
     mismatches = []
     for name, attr in attrs.items():
@@ -87,7 +102,7 @@ def find_mismatches(schema: Type[_Schema[Any]]) -> List[str]:
             mismatches.append(f"{typed_dict.__name__} lacks key {name!r}.")
             continue
 
-        typed_as_required = name in typed_dict.__required_keys__
+        typed_as_required = name in required_keys
         if typed_as_required and not _always_returned(attr):
             mismatches.append(
                 f"{typed_dict.__name__} key {name!r} must be NotRequired: {schema.__name__} may leave it out."
@@ -139,6 +154,38 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     sys.stdout.write(typed_dict_source(schemas, suffix=arguments.suffix))
 
 
+def _origin(annotation: Any) -> Any:
+    """Return the origin of an annotation, the same for ``Union[X, Y]`` and ``X | Y``."""
+    origin = get_origin(annotation)
+    return Union if origin is _UNION_TYPE else origin
+
+
+def _required_keys(typed_dict: type) -> FrozenSet[str]:
+    """Return the keys of a TypedDict that are required.
+
+    Unlike ``__required_keys__`` this also reads ``Required`` and ``NotRequired`` from postponed annotations
+    (``from __future__ import annotations``), which the TypedDict class cannot see when it is created.
+    """
+    required = set(typed_dict.__required_keys__)
+    for key, annotation in get_type_hints(typed_dict, include_extras=True).items():
+        qualifier = _key_qualifier(annotation)
+        if qualifier is Required:
+            required.add(key)
+        elif qualifier is NotRequired:
+            required.discard(key)
+    return frozenset(required)
+
+
+def _key_qualifier(annotation: Any) -> Any:
+    """Return ``Required`` or ``NotRequired`` when it wraps a TypedDict annotation, else None."""
+    origin = get_origin(annotation)
+    if origin in (Required, NotRequired):
+        return origin
+    if origin in (Annotated, _READ_ONLY):
+        return _key_qualifier(get_args(annotation)[0])
+    return None
+
+
 def _deserialized_attrs(schema: Type[_Schema[Any]]) -> Dict[str, Attr]:
     # Deserialization skips links, so they never appear in the result.
     return {attr.name: attr for attr in schema.__attrs__.values() if not isinstance(attr, Link)}
@@ -153,15 +200,48 @@ def _returned_type(attr: Attr) -> Any:
     if not HalogenType.is_type(attr.attr_type):
         return Any
     returned = attr.attr_type.deserialized_type()
-    if not hasattr(attr, "default") or callable(attr.default):
+    if not hasattr(attr, "default"):
         return returned
 
-    # A default replaces None, so the default decides whether None can be returned.
-    if attr.default is None:
-        return Optional[returned]
-    if get_origin(returned) is Union:
-        return Union[tuple(argument for argument in get_args(returned) if argument is not _NONE)]
-    return returned
+    default_type = _default_type(attr.default)
+    if returned is Any or default_type is Any:
+        return Any
+
+    # A missing key returns the default without converting it, and the default replaces None.
+    members = [member for member in _union_members(returned) if member is not _NONE]
+    if not any(_is_covered_by(default_type, member) for member in members):
+        members.append(default_type)
+    return Union[tuple(members)]
+
+
+def _default_type(default: Any) -> Any:
+    """Return the type of the value an attribute's default stands for; ``Any`` when a callable does not declare it."""
+    if not callable(default):
+        return type(default)
+    if isinstance(default, type):
+        return default
+    try:
+        return get_type_hints(default).get("return", Any)
+    except (NameError, TypeError):
+        return Any
+
+
+def _union_members(annotation: Any) -> Sequence[Any]:
+    return get_args(annotation) if _origin(annotation) is Union else (annotation,)
+
+
+def _is_covered_by(default_type: Any, member: Any) -> bool:
+    """Tell whether every value of the default's type is a value of a member of the attribute type."""
+    if default_type == member:
+        return True
+    if get_origin(member) is Annotated:
+        member = get_args(member)[0]
+    runtime_class = get_origin(member) or member
+    if is_typeddict(runtime_class):
+        runtime_class = dict
+    return (
+        isinstance(default_type, type) and isinstance(runtime_class, type) and issubclass(default_type, runtime_class)
+    )
 
 
 def _is_compatible(declared: Any, returned: Any) -> bool:
@@ -170,7 +250,7 @@ def _is_compatible(declared: Any, returned: Any) -> bool:
         returned = get_args(returned)[0]
     if returned is Any or declared is Any:
         return True
-    if get_origin(declared) != get_origin(returned):
+    if _origin(declared) != _origin(returned):
         return False
     if get_origin(declared) is None:
         return declared == returned
@@ -178,7 +258,7 @@ def _is_compatible(declared: Any, returned: Any) -> bool:
     declared_arguments, returned_arguments = get_args(declared), get_args(returned)
     if len(declared_arguments) != len(returned_arguments):
         return False
-    if get_origin(declared) is Union:
+    if _origin(declared) is Union:
         # Union arguments have no order.
         return all(any(_is_compatible(d, r) for r in returned_arguments) for d in declared_arguments) and all(
             any(_is_compatible(d, r) for d in declared_arguments) for r in returned_arguments

@@ -7,7 +7,7 @@ from typing import Callable, Dict
 
 import pytest
 
-from halogen.stubgen import HEADER, import_modules, main, outdated_stubs, write_stubs
+from halogen.stubgen import HEADER, HandWrittenStubError, import_modules, main, outdated_stubs, write_stubs
 
 SCHEMAS = """\
 import halogen
@@ -181,3 +181,77 @@ def test_main_check_with_output_dir_passes_after_writing_stubs(
     result = main([package, "--output-dir", output_dir, "--check"])
 
     assert result == 0
+
+
+def test_write_stubs_refuses_to_overwrite_hand_written_stub_of_schema_module(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schemas.py": SCHEMAS, "schemas.pyi": "Person: object\n"})
+    modules = import_modules([package])
+
+    with pytest.raises(HandWrittenStubError) as error:
+        write_stubs(modules)
+
+    assert error.value.paths == [tmp_path / package / "schemas.pyi"]
+    assert (tmp_path / package / "schemas.pyi").read_text(encoding="utf-8") == "Person: object\n"
+
+
+def test_main_fails_without_writing_when_a_stub_is_hand_written(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    package = make_package({"a.py": SCHEMAS, "b.py": SCHEMAS, "b.pyi": "Person: object\n"})
+
+    result = main([package])
+
+    assert result == 1
+    assert not (tmp_path / package / "a.pyi").exists()
+    assert f"{tmp_path / package / 'b.pyi'}" in capsys.readouterr().err
+
+
+def test_main_check_fails_when_a_stub_is_hand_written(
+    make_package: Callable[[Dict[str, str]], str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    package = make_package({"schemas.py": SCHEMAS, "schemas.pyi": "Person: object\n"})
+
+    result = main([package, "--check"])
+
+    assert result == 1
+    assert "schemas.pyi" in capsys.readouterr().err
+
+
+def test_main_keeps_generated_stub_of_excluded_module(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schema.py": SCHEMAS, "other.py": SCHEMAS})
+    main([package])
+
+    checked = main([package, "--exclude", f"{package}.schema", "--check"])
+    main([package, "--exclude", f"{package}.schema"])
+
+    assert checked == 0
+    assert (tmp_path / package / "schema.pyi").exists()
+
+
+def test_main_keeps_generated_stub_of_excluded_module_in_output_dir(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"schema.py": SCHEMAS, "other.py": SCHEMAS})
+    output_dir = str(tmp_path / "typings")
+    main([package, "--output-dir", output_dir])
+
+    main([package, "--output-dir", output_dir, "--exclude", f"{package}.schema"])
+
+    assert (tmp_path / "typings" / f"{package}-stubs" / "schema.pyi").exists()
+
+
+def test_write_stubs_writes_stub_of_top_level_module_into_its_own_stub_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(str(tmp_path))
+    name = f"stubgen_module_{next(_package_numbers)}"
+    (tmp_path / f"{name}.py").write_text(SCHEMAS, encoding="utf-8")
+    output_dir = tmp_path / "typings"
+
+    written = write_stubs(import_modules([name]), output_dir=output_dir)
+
+    assert written == [output_dir / f"{name}-stubs" / "__init__.pyi", output_dir / f"{name}-stubs" / "py.typed"]

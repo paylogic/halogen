@@ -118,3 +118,44 @@ class Inspected(halogen.Schema):
         for key in result:
             assert key
         return result
+
+
+class ItemMutated(halogen.Schema):
+    tags = halogen.Attr(halogen.types.List(halogen.types.String()))
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        result["tags"].append(123)
+        return result
+
+
+class GotItemMutated(halogen.Schema):
+    tags = halogen.Attr(halogen.types.List(halogen.types.String()))
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        result.get("tags").append(123)
+        return result
+
+
+class FallbackMutated(halogen.Schema):
+    tags = halogen.Attr(halogen.types.List(halogen.types.String()))
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        (result or {}).update(extra=1)
+        return result
+
+
+class ItemIterated(halogen.Schema):
+    tags = halogen.Attr(halogen.types.List(halogen.types.List(halogen.types.String())))
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        for tags in result["tags"]:
+            tags.append(123)
+        return result

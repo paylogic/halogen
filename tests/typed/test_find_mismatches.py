@@ -1,15 +1,18 @@
 """Tests for checking a schema against the TypedDict it declares."""
 
 import datetime
+import sys
 import decimal
 import enum
-from typing import Any, Dict, List, Optional, Type, TypeVar
+from typing import Any, Dict, List, Optional, Type, TypeVar, Union
 
 import pytest
 from typing_extensions import NotRequired, TypedDict
 
 import halogen
 from halogen.typing import find_mismatches
+
+from tests.typed.stub_fixtures import postponed
 
 
 class PersonData(TypedDict):
@@ -180,6 +183,15 @@ def test_find_mismatches_reports_annotation_not_matching_attribute_type(
     assert mismatch.endswith(f"but Value returns {returned}.")
 
 
+class _OperatorNullableInt(halogen.types.Type):
+    def deserialized_type(self) -> Any:
+        return eval("int | None")
+
+
+def _unknown() -> str:
+    return "unknown"
+
+
 @pytest.mark.parametrize(
     ("attr", "annotation"),
     [
@@ -192,6 +204,18 @@ def test_find_mismatches_reports_annotation_not_matching_attribute_type(
             Optional[int],
             id="nullable-with-callable-default",
         ),
+        pytest.param(halogen.Attr(halogen.types.Int(), default="unknown"), Union[int, str], id="default-of-other-type"),
+        pytest.param(
+            halogen.Attr(halogen.types.Int(), default=_unknown), Union[int, str], id="callable-default-of-other-type"
+        ),
+        pytest.param(
+            halogen.Attr(halogen.types.Nullable(halogen.types.Int()), default=_unknown),
+            Union[int, str],
+            id="callable-default-replaces-none",
+        ),
+        pytest.param(
+            halogen.Attr(halogen.types.List(halogen.types.Int()), default=list), List[int], id="class-default"
+        ),
     ],
 )
 def test_find_mismatches_includes_default_in_returned_type(attr: halogen.Attr, annotation: Any) -> None:
@@ -200,6 +224,14 @@ def test_find_mismatches_includes_default_in_returned_type(attr: halogen.Attr, a
     mismatches = find_mismatches(schema)
 
     assert mismatches == []
+
+
+def test_find_mismatches_reports_default_of_other_type_than_attribute() -> None:
+    schema = _single_value_schema(halogen.Attr(halogen.types.Int(), default="unknown"), int)
+
+    [mismatch] = find_mismatches(schema)
+
+    assert mismatch.endswith("but Value returns Union[int, str].")
 
 
 PersonDataT = TypeVar("PersonDataT", bound=NameOnlyData)
@@ -234,3 +266,26 @@ def test_find_mismatches_reports_generic_schema_without_bound_typed_dict() -> No
     mismatches = find_mismatches(GenericPerson)
 
     assert mismatches == ["GenericPerson declares no TypedDict."]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="`X | Y` needs Python 3.10")
+@pytest.mark.parametrize(
+    ("attr_type", "annotation"),
+    [
+        pytest.param(halogen.types.Nullable(halogen.types.Int()), "int | None", id="declared-with-operator"),
+        pytest.param(_OperatorNullableInt(), "Optional[int]", id="returned-with-operator"),
+    ],
+)
+def test_find_mismatches_treats_union_operator_like_typing_union(attr_type: Any, annotation: str) -> None:
+    schema = _single_value_schema(halogen.Attr(attr_type), eval(annotation))
+
+    mismatches = find_mismatches(schema)
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize("schema", [postponed.Nicknamed, postponed.Named])
+def test_find_mismatches_reads_required_keys_of_postponed_annotations(schema: Type[halogen.Schema]) -> None:
+    mismatches = find_mismatches(schema)
+
+    assert mismatches == []

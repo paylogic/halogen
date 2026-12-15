@@ -1,5 +1,6 @@
 """Tests for writing TypedDict source code for halogen schemas."""
 
+import sys
 import textwrap
 from typing import Any
 
@@ -72,3 +73,36 @@ def test_main_prints_typed_dicts_for_schemas_defined_in_module(capsys: pytest.Ca
     main([__name__, "--suffix", "Payload"])
 
     assert capsys.readouterr().out.startswith("class AddressPayload(TypedDict):\n    city: str\n")
+
+
+def test_typed_dict_source_types_value_as_any_when_callable_default_declares_no_return_type() -> None:
+    class Tagged(halogen.Schema):
+        tags = halogen.Attr(halogen.types.List(halogen.types.String()), default=lambda: None)
+
+    source = typed_dict_source([Tagged])
+
+    assert "    tags: Any\n" in source
+
+
+needs_union_operator = pytest.mark.skipif(sys.version_info < (3, 10), reason="`X | Y` needs Python 3.10")
+
+
+@needs_union_operator
+@pytest.mark.parametrize(
+    ("annotation", "rendered"),
+    [
+        pytest.param("int | None", "Optional[int]", id="optional"),
+        pytest.param("int | str", "Union[int, str]", id="union"),
+    ],
+)
+def test_typed_dict_source_renders_union_operator_like_typing_union(annotation: str, rendered: str) -> None:
+    class Custom(halogen.types.Type):
+        def deserialized_type(self) -> Any:
+            return eval(annotation)
+
+    class Value(halogen.Schema):
+        value = halogen.Attr(Custom())
+
+    source = typed_dict_source([Value])
+
+    assert f"    value: {rendered}\n" in source
