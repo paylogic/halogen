@@ -1,0 +1,54 @@
+"""Type checkers infer what halogen types and schemas deserialize.
+
+``assert_type`` does nothing at runtime; ``tox -e typecheck`` runs pyright on this file.
+"""
+
+import datetime
+import decimal
+import enum
+from typing import Any, Dict, List, Optional
+
+from typing_extensions import TypedDict, assert_type
+
+import halogen
+
+
+class Colour(enum.Enum):
+    RED = "red"
+
+
+class Money:
+    def __init__(self, currency: str, amount: decimal.Decimal) -> None:
+        self.currency = currency
+        self.amount = amount
+
+
+class PersonData(TypedDict):
+    name: str
+
+
+class Person(halogen.Schema[PersonData]):
+    name = halogen.Attr(halogen.types.String())
+
+
+class Untyped(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+
+def test_types_deserialize_to_their_python_type() -> None:
+    assert_type(halogen.types.String().deserialize("Ada"), str)
+    assert_type(halogen.types.Int().deserialize("1"), int)
+    assert_type(halogen.types.Boolean().deserialize("true"), bool)
+    assert_type(halogen.types.ISODateTime().deserialize("2020-01-01T00:00:00"), datetime.datetime)
+    assert_type(halogen.types.ISOUTCDateTime().deserialize("2020-01-01T00:00:00Z"), datetime.datetime)
+    assert_type(halogen.types.Enum(Colour).deserialize("RED"), Colour)
+    assert_type(halogen.types.Amount(["EUR"], Money).deserialize("EUR1"), Money)
+    assert_type(halogen.types.Nullable(halogen.types.Int()).deserialize(None), Optional[int])
+    assert_type(halogen.types.List(halogen.types.Int()).deserialize([1]), List[int])
+    assert_type(halogen.types.List(Person).deserialize([{"name": "Ada"}]), List[PersonData])
+
+
+def test_schema_deserializes_to_its_typed_dict() -> None:
+    assert_type(Person.deserialize({"name": "Ada"}), PersonData)
+    assert_type(Person.deserialize({"name": "Ada"}, output={}), None)
+    assert_type(Person.serialize({"name": "Ada"}), Dict[str, Any])

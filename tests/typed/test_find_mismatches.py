@@ -1,0 +1,236 @@
+"""Tests for checking a schema against the TypedDict it declares."""
+
+import datetime
+import decimal
+import enum
+from typing import Any, Dict, List, Optional, Type, TypeVar
+
+import pytest
+from typing_extensions import NotRequired, TypedDict
+
+import halogen
+from halogen.typing import find_mismatches
+
+
+class PersonData(TypedDict):
+    name: str
+    age: int
+
+
+class Person(halogen.Schema[PersonData]):
+    name = halogen.Attr(halogen.types.String())
+    age = halogen.Attr(halogen.types.Int())
+
+
+def test_find_mismatches_empty_when_typed_dict_matches_schema() -> None:
+    mismatches = find_mismatches(Person)
+
+    assert mismatches == []
+
+
+class NameOnlyData(TypedDict):
+    name: str
+
+
+def test_find_mismatches_reports_attribute_missing_from_typed_dict() -> None:
+    class Partial(halogen.Schema[NameOnlyData]):
+        name = halogen.Attr(halogen.types.String())
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(Partial)
+
+    assert mismatches == ["NameOnlyData lacks key 'age'."]
+
+
+def test_find_mismatches_reports_key_the_schema_does_not_return() -> None:
+    class NameOnly(halogen.Schema[PersonData]):
+        name = halogen.Attr(halogen.types.String())
+
+    mismatches = find_mismatches(NameOnly)
+
+    assert mismatches == ["PersonData has key 'age', which NameOnly does not return."]
+
+
+def test_find_mismatches_ignores_links_because_deserialize_skips_them() -> None:
+    class Linked(halogen.Schema[PersonData]):
+        self = halogen.Link(attr=lambda value: "/people/1")
+        name = halogen.Attr(halogen.types.String())
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(Linked)
+
+    assert mismatches == []
+
+
+def test_find_mismatches_reports_schema_without_typed_dict() -> None:
+    class Untyped(halogen.Schema):
+        name = halogen.Attr(halogen.types.String())
+
+    mismatches = find_mismatches(Untyped)
+
+    assert mismatches == ["Untyped declares no TypedDict."]
+
+
+class OptionalAgeData(TypedDict):
+    name: str
+    age: NotRequired[int]
+
+
+def test_find_mismatches_reports_optional_attribute_typed_as_required() -> None:
+    class OptionalAge(halogen.Schema[PersonData]):
+        name = halogen.Attr(halogen.types.String())
+        age = halogen.Attr(halogen.types.Int(), required=False)
+
+    mismatches = find_mismatches(OptionalAge)
+
+    assert mismatches == ["PersonData key 'age' must be NotRequired: OptionalAge may leave it out."]
+
+
+def test_find_mismatches_reports_required_attribute_typed_as_not_required() -> None:
+    class RequiredAge(halogen.Schema[OptionalAgeData]):
+        name = halogen.Attr(halogen.types.String())
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(RequiredAge)
+
+    assert mismatches == ["OptionalAgeData key 'age' must be required: RequiredAge always returns it."]
+
+
+def test_find_mismatches_treats_attribute_with_default_as_always_returned() -> None:
+    class DefaultAge(halogen.Schema[PersonData]):
+        name = halogen.Attr(halogen.types.String())
+        age = halogen.Attr(halogen.types.Int(), required=False, default=18)
+
+    mismatches = find_mismatches(DefaultAge)
+
+    assert mismatches == []
+
+
+def test_find_mismatches_reports_key_with_other_type_than_attribute() -> None:
+    class NumericName(halogen.Schema[PersonData]):
+        name = halogen.Attr(halogen.types.Int())
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(NumericName)
+
+    assert mismatches == ["PersonData key 'name' is str, but NumericName returns int."]
+
+
+class Colour(enum.Enum):
+    RED = "red"
+
+
+class Money:
+    def __init__(self, currency: str, amount: decimal.Decimal) -> None:
+        self.currency = currency
+        self.amount = amount
+
+
+def _single_value_schema(attr: halogen.Attr, annotation: Any) -> Type[halogen.Schema]:
+    typed_dict = TypedDict("ValueData", {"value": annotation})  # type: ignore[misc]
+
+    class Value(halogen.Schema[typed_dict]):  # type: ignore[valid-type]
+        value = attr
+
+    return Value
+
+
+@pytest.mark.parametrize(
+    ("attr_type", "annotation"),
+    [
+        pytest.param(halogen.types.Boolean(), bool, id="boolean"),
+        pytest.param(halogen.types.ISODateTime(), datetime.datetime, id="iso-datetime"),
+        pytest.param(halogen.types.ISOUTCDateTime(), datetime.datetime, id="iso-utc-datetime"),
+        pytest.param(halogen.types.ISOUTCDate(), datetime.date, id="iso-utc-date"),
+        pytest.param(halogen.types.Enum(Colour), Colour, id="enum"),
+        pytest.param(halogen.types.Amount(["EUR"], Money), Money, id="amount"),
+        pytest.param(halogen.types.Nullable(halogen.types.Int()), Optional[int], id="nullable"),
+        pytest.param(halogen.types.List(halogen.types.Int()), List[int], id="typing-list"),
+        pytest.param(halogen.types.List(halogen.types.Int()), list[int], id="builtin-list"),
+        pytest.param(halogen.types.List(Person), List[PersonData], id="list-of-typed-schemas"),
+        pytest.param(Person, PersonData, id="typed-schema"),
+        pytest.param(halogen.Schema(name=halogen.Attr()), Dict[str, Any], id="untyped-schema"),
+        pytest.param(halogen.types.Type(), str, id="untyped-type"),
+    ],
+)
+def test_find_mismatches_accepts_annotation_matching_attribute_type(attr_type: Any, annotation: Any) -> None:
+    schema = _single_value_schema(halogen.Attr(attr_type), annotation)
+
+    mismatches = find_mismatches(schema)
+
+    assert mismatches == []
+
+
+@pytest.mark.parametrize(
+    ("attr_type", "annotation", "returned"),
+    [
+        pytest.param(halogen.types.Nullable(halogen.types.Int()), int, "Optional[int]", id="nullable-as-plain"),
+        pytest.param(halogen.types.Int(), Optional[int], "int", id="plain-as-nullable"),
+        pytest.param(halogen.types.List(halogen.types.Int()), List[str], "list[int]", id="list-item"),
+        pytest.param(Person, NameOnlyData, "PersonData", id="other-typed-dict"),
+    ],
+)
+def test_find_mismatches_reports_annotation_not_matching_attribute_type(
+    attr_type: Any, annotation: Any, returned: str
+) -> None:
+    schema = _single_value_schema(halogen.Attr(attr_type), annotation)
+
+    [mismatch] = find_mismatches(schema)
+
+    assert mismatch.endswith(f"but Value returns {returned}.")
+
+
+@pytest.mark.parametrize(
+    ("attr", "annotation"),
+    [
+        pytest.param(halogen.Attr(halogen.types.Int(), default=None), Optional[int], id="none-default"),
+        pytest.param(
+            halogen.Attr(halogen.types.Nullable(halogen.types.Int()), default=0), int, id="nullable-with-value-default"
+        ),
+        pytest.param(
+            halogen.Attr(halogen.types.Nullable(halogen.types.Int()), default=lambda: None),
+            Optional[int],
+            id="nullable-with-callable-default",
+        ),
+    ],
+)
+def test_find_mismatches_includes_default_in_returned_type(attr: halogen.Attr, annotation: Any) -> None:
+    schema = _single_value_schema(attr, annotation)
+
+    mismatches = find_mismatches(schema)
+
+    assert mismatches == []
+
+
+PersonDataT = TypeVar("PersonDataT", bound=NameOnlyData)
+
+
+class GenericPerson(halogen.Schema[PersonDataT]):
+    name = halogen.Attr(halogen.types.String())
+
+
+def test_find_mismatches_checks_subclass_against_typed_dict_bound_to_generic_base() -> None:
+    class AgedPerson(GenericPerson[PersonData]):
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(AgedPerson)
+
+    assert mismatches == []
+
+
+def test_find_mismatches_checks_unparametrized_subclass_against_inherited_typed_dict() -> None:
+    class Named(halogen.Schema[NameOnlyData]):
+        name = halogen.Attr(halogen.types.String())
+
+    class Aged(Named):
+        age = halogen.Attr(halogen.types.Int())
+
+    mismatches = find_mismatches(Aged)
+
+    assert mismatches == ["NameOnlyData lacks key 'age'."]
+
+
+def test_find_mismatches_reports_generic_schema_without_bound_typed_dict() -> None:
+    mismatches = find_mismatches(GenericPerson)
+
+    assert mismatches == ["GenericPerson declares no TypedDict."]

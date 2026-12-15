@@ -1,0 +1,224 @@
+"""Describe the data halogen schemas deserialize as TypedDicts.
+
+A schema declares its TypedDict with ``class Person(halogen.Schema[PersonData])``. Type checkers then know what
+``Person.deserialize`` returns, but they cannot check that ``PersonData`` matches the attributes of ``Person``.
+``find_mismatches`` checks that at runtime, for use in a test, and ``typed_dict_source`` writes a first version of
+the TypedDicts. Both follow what ``Schema.deserialize`` does: links are skipped, an attribute without a default that
+is not required may be left out, and a default replaces ``None``.
+
+Declare TypedDicts with ``typing_extensions.TypedDict`` so ``NotRequired`` keys are known on Python 3.9 and 3.10.
+Neither function can see changes a schema makes by overriding ``deserialize``.
+"""
+
+import argparse
+import importlib
+import inspect
+import sys
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Type, Union
+
+from typing_extensions import Annotated, get_args, get_origin, get_type_hints
+
+from halogen.schema import Attr, Link, Schema, _Schema, _SchemaType
+from halogen.types import Type as HalogenType, resolve_type_argument
+
+_NONE = type(None)
+
+
+def declared_typed_dict(schema: Type[_Schema[Any]]) -> Optional[type]:
+    """Return the TypedDict a schema declares with ``Schema[TypedDict]``, or None when it declares none.
+
+    A subclass that does not parametrize a schema base inherits the TypedDict of that base.
+    """
+    typed_dict = resolve_type_argument(schema, _Schema)
+    return None if typed_dict is Any else typed_dict
+
+
+def render(annotation: Any, schema_names: Mapping[type, str] = {}) -> str:
+    """Return the source code for a type annotation, using bare class names.
+
+    Args:
+        annotation: The annotation to render.
+        schema_names: Names to use for the data of schemas that declare no TypedDict; any other such schema is
+            rendered as ``dict[str, Any]``.
+    """
+    if annotation is _NONE:
+        return "None"
+    if annotation is Any:
+        return "Any"
+
+    origin = get_origin(annotation)
+    if origin is None:
+        return getattr(annotation, "__name__", repr(annotation))
+
+    arguments = get_args(annotation)
+    if origin is Annotated:
+        dict_type, schema = arguments
+        return schema_names.get(schema) or render(dict_type)
+    if origin is Union and len(arguments) == 2 and _NONE in arguments:
+        [nested] = [argument for argument in arguments if argument is not _NONE]
+        return f"Optional[{render(nested, schema_names)}]"
+
+    name = "Union" if origin is Union else origin.__name__
+    return f"{name}[{', '.join(render(argument, schema_names) for argument in arguments)}]"
+
+
+def find_mismatches(schema: Type[_Schema[Any]]) -> List[str]:
+    """Describe where a schema and the TypedDict it declares disagree.
+
+    Returns:
+        One message per mismatch; empty when the TypedDict matches the schema.
+    """
+    typed_dict = declared_typed_dict(schema)
+    if typed_dict is None:
+        return [f"{schema.__name__} declares no TypedDict."]
+
+    hints = get_type_hints(typed_dict)
+    attrs = _deserialized_attrs(schema)
+    mismatches = []
+    for name, attr in attrs.items():
+        if name not in hints:
+            mismatches.append(f"{typed_dict.__name__} lacks key {name!r}.")
+            continue
+
+        typed_as_required = name in typed_dict.__required_keys__
+        if typed_as_required and not _always_returned(attr):
+            mismatches.append(
+                f"{typed_dict.__name__} key {name!r} must be NotRequired: {schema.__name__} may leave it out."
+            )
+        elif _always_returned(attr) and not typed_as_required:
+            mismatches.append(
+                f"{typed_dict.__name__} key {name!r} must be required: {schema.__name__} always returns it."
+            )
+
+        returned = _returned_type(attr)
+        if not _is_compatible(hints[name], returned):
+            mismatches.append(
+                f"{typed_dict.__name__} key {name!r} is {render(hints[name])}, "
+                f"but {schema.__name__} returns {render(returned)}."
+            )
+
+    for key in hints:
+        if key not in attrs:
+            mismatches.append(f"{typed_dict.__name__} has key {key!r}, which {schema.__name__} does not return.")
+
+    return mismatches
+
+
+def typed_dict_source(schemas: Sequence[Type[_Schema[Any]]], suffix: str = "Data") -> str:
+    """Return source code for TypedDicts that describe what the schemas deserialize.
+
+    Each TypedDict is named after its schema plus ``suffix``. Nested schemas from ``schemas`` refer to each
+    other's TypedDict and are written first, because TypedDict annotations are evaluated when the class is created.
+    The source needs ``Any``, ``Optional``, ``NotRequired``, ``TypedDict`` and the referenced classes imported.
+    """
+    schema_names = {schema: f"{schema.__name__}{suffix}" for schema in schemas}
+    blocks = [_typed_dict_block(schema, schema_names) for schema in _dependencies_first(schemas)]
+    return "\n\n\n".join(blocks) + "\n"
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    """Print TypedDicts for the schemas defined in a module: ``python -m halogen.typing package.module``."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("module", help="Dotted path of the module that defines the schemas.")
+    parser.add_argument("--suffix", default="Data", help="Suffix for the TypedDict names (default: %(default)s).")
+    arguments = parser.parse_args(argv)
+
+    module = importlib.import_module(arguments.module)
+    schemas = [
+        value
+        for _, value in inspect.getmembers(module, lambda value: isinstance(value, _SchemaType))
+        if value.__module__ == module.__name__ and value is not Schema
+    ]
+    sys.stdout.write(typed_dict_source(schemas, suffix=arguments.suffix))
+
+
+def _deserialized_attrs(schema: Type[_Schema[Any]]) -> Dict[str, Attr]:
+    # Deserialization skips links, so they never appear in the result.
+    return {attr.name: attr for attr in schema.__attrs__.values() if not isinstance(attr, Link)}
+
+
+def _always_returned(attr: Attr) -> bool:
+    return attr.required or hasattr(attr, "default")
+
+
+def _returned_type(attr: Attr) -> Any:
+    """Return the type an attribute adds to the deserialized data, taking its default into account."""
+    if not HalogenType.is_type(attr.attr_type):
+        return Any
+    returned = attr.attr_type.deserialized_type()
+    if not hasattr(attr, "default") or callable(attr.default):
+        return returned
+
+    # A default replaces None, so the default decides whether None can be returned.
+    if attr.default is None:
+        return Optional[returned]
+    if get_origin(returned) is Union:
+        return Union[tuple(argument for argument in get_args(returned) if argument is not _NONE)]
+    return returned
+
+
+def _is_compatible(declared: Any, returned: Any) -> bool:
+    """Tell whether a declared annotation matches the type the schema returns; ``Any`` matches everything."""
+    if get_origin(returned) is Annotated:
+        returned = get_args(returned)[0]
+    if returned is Any or declared is Any:
+        return True
+    if get_origin(declared) != get_origin(returned):
+        return False
+    if get_origin(declared) is None:
+        return declared == returned
+
+    declared_arguments, returned_arguments = get_args(declared), get_args(returned)
+    if len(declared_arguments) != len(returned_arguments):
+        return False
+    if get_origin(declared) is Union:
+        # Union arguments have no order.
+        return all(any(_is_compatible(d, r) for r in returned_arguments) for d in declared_arguments) and all(
+            any(_is_compatible(d, r) for d in declared_arguments) for r in returned_arguments
+        )
+    return all(_is_compatible(d, r) for d, r in zip(declared_arguments, returned_arguments))
+
+
+def _referenced_schemas(annotation: Any) -> Iterator[type]:
+    """Yield the schemas without a TypedDict whose data the annotation contains."""
+    if get_origin(annotation) is Annotated:
+        yield get_args(annotation)[1]
+        return
+    for argument in get_args(annotation):
+        yield from _referenced_schemas(argument)
+
+
+def _dependencies_first(schemas: Sequence[Type[_Schema[Any]]]) -> List[Type[_Schema[Any]]]:
+    ordered: List[Type[_Schema[Any]]] = []
+    seen = set()
+
+    def visit(schema: Type[_Schema[Any]]) -> None:
+        if schema in seen:
+            return
+        seen.add(schema)
+        for attr in _deserialized_attrs(schema).values():
+            for referenced in _referenced_schemas(_returned_type(attr)):
+                if referenced in schemas:
+                    visit(referenced)
+        ordered.append(schema)
+
+    for schema in schemas:
+        visit(schema)
+    return ordered
+
+
+def _typed_dict_block(schema: Type[_Schema[Any]], schema_names: Mapping[type, str]) -> str:
+    lines = [f"class {schema_names[schema]}(TypedDict):"]
+    for name, attr in _deserialized_attrs(schema).items():
+        annotation = render(_returned_type(attr), schema_names)
+        if not _always_returned(attr):
+            annotation = f"NotRequired[{annotation}]"
+        lines.append(f"    {name}: {annotation}")
+
+    if len(lines) == 1:
+        lines.append("    pass")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    main()

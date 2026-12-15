@@ -1143,6 +1143,86 @@ Result:
     }
 
 
+Typing deserialized data
+------------------------
+
+``Schema.deserialize`` returns a dict. Declare a ``TypedDict`` for it and parametrize the schema with it, so type
+checkers know the keys and their types:
+
+.. code-block:: python
+
+    from typing import Optional
+
+    from typing_extensions import NotRequired, TypedDict
+
+    import halogen
+
+    class AuthorData(TypedDict):
+        name: str
+        nickname: NotRequired[Optional[str]]
+
+    class Author(halogen.Schema[AuthorData]):
+        name = halogen.Attr(halogen.types.String())
+        nickname = halogen.Attr(halogen.types.Nullable(halogen.types.String()), required=False)
+
+    data = Author.deserialize({"name": "Roald Dahl"})  # AuthorData
+
+Use ``typing_extensions.TypedDict``, because ``typing.TypedDict`` does not know ``NotRequired`` keys before Python
+3.11. A schema without a type argument stays untyped. To share attributes, make the base schema generic and bind the
+``TypedDict`` in each subclass:
+
+.. code-block:: python
+
+    from typing import TypeVar
+
+    class NamedData(TypedDict):
+        name: str
+
+    class PublisherData(NamedData):
+        country: str
+
+    NamedDataT = TypeVar("NamedDataT", bound=NamedData)
+
+    class Named(halogen.Schema[NamedDataT]):
+        name = halogen.Attr(halogen.types.String())
+
+    class Publisher(Named[PublisherData]):
+        country = halogen.Attr(halogen.types.String())
+
+Type checkers cannot see whether a ``TypedDict`` matches its schema. Check that in a test with
+``halogen.typing.find_mismatches``, which returns a message for every difference:
+
+.. code-block:: python
+
+    from halogen.typing import find_mismatches
+
+    def test_author_typed_dict_matches_schema():
+        assert find_mismatches(Author) == []
+
+It follows what ``deserialize`` does:
+
+* links are left out;
+* an attribute that is not required and has no default is ``NotRequired``;
+* a ``default=None`` makes the value ``Optional``, and any other default removes ``None``.
+
+It cannot see what a schema changes by overriding ``deserialize``.
+
+To write a first version of the ``TypedDict`` classes for all schemas in a module, run:
+
+.. code-block:: bash
+
+    python -m halogen.typing myapp.schemas
+
+Types report what they deserialize to through ``Type[T]`` and ``Type.deserialized_type()``. A custom type
+parametrizes ``Type``, or overrides ``deserialized_type()`` when the result depends on its arguments:
+
+.. code-block:: python
+
+    class Name(halogen.types.Type[str]):
+        def deserialize(self, value, **kwargs) -> str:
+            return super().deserialize(value.strip(), **kwargs)
+
+
 Vendor media types
 ------------------
 

@@ -4,7 +4,7 @@ import datetime
 import decimal
 import enum
 import typing
-from typing import Union, Optional, Any
+from typing import Any, Callable, Generic, Iterable, Optional, TypeVar, Union
 
 import dateutil.parser
 import isodate
@@ -16,8 +16,32 @@ if typing.TYPE_CHECKING:
     from .schema import _Schema
 
 
-class Type(object):
-    """Base class for creating types."""
+T = TypeVar("T")
+E = TypeVar("E", bound=enum.Enum)
+A = TypeVar("A")
+
+
+def resolve_type_argument(cls: type, generic: type) -> Any:
+    """Return the type argument ``cls`` binds for the type parameter of ``generic``, or ``Any`` if it binds none.
+
+    The nearest parametrized base wins, so ``class Name(String)`` resolves ``str`` through ``String(Type[str])``.
+    """
+    for klass in cls.__mro__:
+        for base in klass.__dict__.get("__orig_bases__", ()):
+            origin = typing.get_origin(base)
+            if not (isinstance(origin, type) and issubclass(origin, generic)):
+                continue
+            [argument] = typing.get_args(base)
+            if not isinstance(argument, TypeVar):
+                return argument
+    return Any
+
+
+class Type(Generic[T]):
+    """Base class for creating types.
+
+    The type parameter is the Python type that ``deserialize`` returns.
+    """
 
     def __init__(self, validators=None, *args, **kwargs):
         """Type constructor.
@@ -28,11 +52,11 @@ class Type(object):
         """
         self.validators = [] if validators is None else list(validators)
 
-    def serialize(self, value, **kwargs):
+    def serialize(self, value: Any, **kwargs: Any) -> Any:
         """Serialization of value."""
         return value
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> T:
         """Deserialization of value.
 
         :return: Deserialized value.
@@ -50,6 +74,13 @@ class Type(object):
 
         return value
 
+    def deserialized_type(self) -> Any:
+        """Return the Python type that ``deserialize`` returns, or ``Any`` when it is not known.
+
+        Override it when the type depends on constructor arguments.
+        """
+        return resolve_type_argument(type(self), Type)
+
     @staticmethod
     def is_type(value):
         """Determine if value is an instance or subclass of the class Type."""
@@ -58,10 +89,16 @@ class Type(object):
         return isinstance(value, Type)
 
 
-class List(Type):
+class List(Type[typing.List[T]]):
     """List type for Halogen schema attribute."""
 
-    def __init__(self, item_type=None, allow_scalar=False, *args, **kwargs):
+    def __init__(
+        self,
+        item_type: Union["Type[T]", "typing.Type[_Schema[T]]", None] = None,
+        allow_scalar: bool = False,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
         """Create a new List.
 
         :param item_type: Item type or schema.
@@ -71,13 +108,16 @@ class List(Type):
         self.item_type = item_type or Type()
         self.allow_scalar = allow_scalar
 
+    def deserialized_type(self) -> Any:
+        return typing.List[self.item_type.deserialized_type()]
+
     def serialize(self, value, **kwargs):
         """Serialize every item of the list."""
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().serialize([self.item_type.serialize(val, **kwargs) for val in value], **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> typing.List[T]:
         """Deserialize every item of the list."""
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
@@ -102,7 +142,7 @@ class List(Type):
         return super().deserialize(result, **kwargs)
 
 
-class ISODateTime(Type):
+class ISODateTime(Type[datetime.datetime]):
     """ISO-8601 datetime schema type."""
 
     type = "datetime"
@@ -114,7 +154,7 @@ class ISODateTime(Type):
 
         return super().serialize(value.isoformat(), **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> datetime.datetime:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
@@ -128,7 +168,7 @@ class ISODateTime(Type):
         return super().deserialize(value)
 
 
-class ISOUTCDateTime(Type):
+class ISOUTCDateTime(Type[datetime.datetime]):
     """ISO-8601 datetime schema type in UTC timezone."""
 
     type = "datetime"
@@ -148,7 +188,7 @@ class ISOUTCDateTime(Type):
 
         return super().serialize(self.format_as_utc(value), **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> datetime.datetime:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
@@ -168,8 +208,14 @@ class ISOUTCDate(ISOUTCDateTime):
     type = "date"
     message = "'{val}' is not a valid ISO-8601 date"
 
+    def deserialized_type(self) -> Any:
+        return datetime.date
 
-class String(Type):
+    def deserialize(self, value: Any, **kwargs: Any) -> datetime.date:  # type: ignore[override]
+        return super().deserialize(value, **kwargs)
+
+
+class String(Type[str]):
     """String schema type."""
 
     def serialize(self, value, **kwargs):
@@ -177,13 +223,13 @@ class String(Type):
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().serialize(str(value), **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> str:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().deserialize(str(value), **kwargs)
 
 
-class Int(Type):
+class Int(Type[int]):
     """Int schema type."""
 
     def serialize(self, value, **kwargs):
@@ -191,7 +237,7 @@ class Int(Type):
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().serialize(int(value), **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> int:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
         try:
@@ -201,7 +247,7 @@ class Int(Type):
         return super().deserialize(value, **kwargs)
 
 
-class Boolean(Type):
+class Boolean(Type[bool]):
     """Boolean schema type."""
 
     def serialize(self, value, **kwargs):
@@ -209,7 +255,7 @@ class Boolean(Type):
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().serialize(bool(value), **kwargs)
 
-    def deserialize(self, value: Union[str, int, bool, None], **kwargs):
+    def deserialize(self, value: Union[str, int, bool, None], **kwargs: Any) -> bool:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
@@ -234,12 +280,12 @@ class Boolean(Type):
         return super().deserialize(value, **kwargs)
 
 
-class Amount(Type):
+class Amount(Type[A]):
     """Amount (money) schema type."""
 
     err_unknown_currency = "'{currency}' is not a valid currency."
 
-    def __init__(self, currencies, amount_class, **kwargs):
+    def __init__(self, currencies: Iterable[str], amount_class: Callable[..., A], **kwargs: Any) -> None:
         """Initialize new instance of Amount.
 
         :param currencies: list of all possible currency codes.
@@ -248,6 +294,9 @@ class Amount(Type):
         self.currencies = currencies
         self.amount_class = amount_class
         super().__init__(**kwargs)
+
+    def deserialized_type(self) -> Any:
+        return self.amount_class
 
     def amount_object_to_dict(self, amount) -> dict[str, str]:
         """Return the dictionary representation of an Amount object.
@@ -283,7 +332,7 @@ class Amount(Type):
 
         return super().serialize(self.amount_object_to_dict(value), **kwargs)
 
-    def deserialize(self, value, **kwargs):
+    def deserialize(self, value: Any, **kwargs: Any) -> A:
         """Deserialize the amount.
 
         :param value: Amount in CURRENCYAMOUNT or {"currency": CURRENCY, "amount": AMOUNT} format. For example EUR35.50
@@ -322,30 +371,33 @@ class Amount(Type):
         return super().deserialize(value)
 
 
-class Nullable(Type):
+class Nullable(Type[Optional[T]]):
     """Nullable type."""
 
-    def __init__(self, nested_type: Union[type[Type], Type, "_Schema"], *args, **kwargs):
+    def __init__(self, nested_type: Union["Type[T]", "typing.Type[_Schema[T]]"], *args: Any, **kwargs: Any) -> None:
         self.nested_type = nested_type
         super().__init__(*args, **kwargs)
+
+    def deserialized_type(self) -> Any:
+        return Optional[self.nested_type.deserialized_type()]
 
     def serialize(self, value: Optional[Any], **kwargs):
         if value is None:
             return None
         return self.nested_type.serialize(value, **kwargs)
 
-    def deserialize(self, value: Optional[Any], **kwargs):
+    def deserialize(self, value: Optional[Any], **kwargs: Any) -> Optional[T]:
         if value is None:
             return None
         return self.nested_type.deserialize(value, **kwargs)
 
 
-class Enum(Type):
+class Enum(Type[E]):
     """Enum schema type for enum.Enum."""
 
     def __init__(
         self,
-        enum_type: type[enum.Enum],
+        enum_type: typing.Type[E],
         use_values: bool = False,
         *args,
         **kwargs,
@@ -356,6 +408,9 @@ class Enum(Type):
         self.enum_type = enum_type
         self.use_values = use_values
 
+    def deserialized_type(self) -> Any:
+        return self.enum_type
+
     def serialize(self, value: Optional[enum.Enum], **kwargs):
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
@@ -364,7 +419,7 @@ class Enum(Type):
 
         return super().serialize(value, **kwargs)
 
-    def deserialize(self, value: Optional[str], **kwargs):
+    def deserialize(self, value: Optional[str], **kwargs: Any) -> E:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
