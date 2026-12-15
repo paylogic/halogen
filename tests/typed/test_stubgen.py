@@ -2,9 +2,11 @@
 
 import textwrap
 
+import pytest
+
 from halogen.stubgen import module_stub
 
-from tests.typed.stub_fixtures import orders, people
+from tests.typed.stub_fixtures import orders, overrides, people
 
 
 def test_module_stub_types_deserialized_data_of_schemas() -> None:
@@ -85,3 +87,17 @@ def test_module_stub_uses_plain_dict_for_schema_of_module_without_stub() -> None
     stub = module_stub(orders, stubbed_modules={orders.__name__})
 
     assert "    customer: dict[str, Any]\n" in stub
+
+
+def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchanged() -> None:
+    stub = module_stub(overrides, stubbed_modules={overrides.__name__})
+
+    assert "class Validated(halogen.Schema[ValidatedData]): ..." in stub
+    assert "class ValidatedChild(halogen.Schema[ValidatedChildData]): ..." in stub
+
+
+@pytest.mark.parametrize("schema", ["Mutated", "Popped", "Rebuilt", "Reassigned", "ChildOfRebuilt"])
+def test_module_stub_uses_plain_dict_when_override_may_change_result(schema: str) -> None:
+    stub = module_stub(overrides, stubbed_modules={overrides.__name__})
+
+    assert f"class {schema}(halogen.Schema[dict[str, Any]]): ..." in stub

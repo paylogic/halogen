@@ -1185,8 +1185,9 @@ Things to know:
 
 * A stub replaces its module for type checkers. Other names in a schema module, such as helper functions, become
   ``Any`` for code that imports them.
-* A schema that overrides ``deserialize`` deserializes to ``dict[str, Any]``, because the generator cannot see what
-  the override returns.
+* A schema whose ``deserialize`` override returns the result of ``super().deserialize(...)`` unchanged, for example
+  after validating it, keeps its ``TypedDict``. Any other override deserializes to ``dict[str, Any]``, because the
+  generator cannot see what it returns. Passing the result to a function that changes it goes unnoticed.
 * Stubbed schemas derive from ``halogen.Schema``; inheritance between schemas is not kept.
 * A custom type is ``Any`` unless it declares what it deserializes to (see below).
 * Importing runs a module. Exclude modules with import side effects with ``--exclude PATTERN``.
