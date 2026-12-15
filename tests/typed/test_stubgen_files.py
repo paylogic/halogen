@@ -67,6 +67,28 @@ def test_write_stubs_keeps_hand_written_stub(make_package: Callable[[Dict[str, s
     assert (tmp_path / package / "helpers.pyi").exists()
 
 
+def test_write_stubs_for_one_module_keeps_stubs_of_other_modules(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"a.py": SCHEMAS, "b.py": SCHEMAS})
+    write_stubs(import_modules([package]))
+
+    changed = write_stubs(import_modules([f"{package}.a"]))
+
+    assert changed == []
+    assert (tmp_path / package / "b.pyi").exists()
+
+
+def test_write_stubs_for_one_module_removes_its_stub_when_it_has_no_schemas(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package({"helpers.py": "VALUE = 1\n", "helpers.pyi": f"{HEADER}\nVALUE: int\n"})
+
+    removed = write_stubs(import_modules([f"{package}.helpers"]))
+
+    assert removed == [tmp_path / package / "helpers.pyi"]
+
+
 def test_outdated_stubs_lists_missing_and_changed_stubs(
     make_package: Callable[[Dict[str, str]], str], tmp_path: Path
 ) -> None:
@@ -109,3 +131,4 @@ def test_import_modules_skips_modules_matching_exclude_pattern(make_package: Cal
     modules = import_modules([package], exclude=["*.wsgi"])
 
     assert [module.__name__ for module in modules] == [package, f"{package}.schemas"]
+

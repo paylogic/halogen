@@ -8,8 +8,8 @@ package.
 
 A stub replaces its module for type checkers, so it declares every schema of the module and leaves all other names
 of the module ``Any``. A schema whose ``deserialize`` override may change the result deserializes to
-``dict[str, Any]``; an override that returns ``super().deserialize(...)`` unchanged keeps the TypedDict. A schema that declares a TypedDict with ``Schema[TypedDict]`` keeps
-it. Inheritance between schemas is not kept: every stubbed schema derives from ``halogen.Schema``.
+``dict[str, Any]``; an override that only reads the result of ``super().deserialize(...)`` and returns it keeps the
+TypedDict. A schema that declares a TypedDict with ``Schema[TypedDict]`` keeps it. Inheritance between schemas is not kept: every stubbed schema derives from ``halogen.Schema``.
 
 Run it with ``--check`` in CI to fail when a stub is out of date. Importing a module runs it, so exclude modules
 with import side effects, such as WSGI entry points, with ``--exclude``.
@@ -147,14 +147,56 @@ def _overrides_deserialize(schema: Type[_Schema[Any]]) -> bool:
     """Tell whether a schema overrides ``deserialize`` in a way that may change what it returns.
 
     An override that only validates, returning the result of ``super().deserialize(...)`` unchanged, keeps the
-    shape. Every override in the class hierarchy has to keep it.
+    shape. Every override that comes before halogen's own ``deserialize`` in the MRO, mixins included, has to keep it.
     """
+    mro = schema.__mro__
     overrides = [
         vars(klass)["deserialize"]
-        for klass in schema.__mro__
-        if issubclass(klass, halogen.Schema) and "deserialize" in vars(klass)
+        for klass in mro[: mro.index(_Schema)]
+        if klass is not halogen.Schema and "deserialize" in vars(klass)
     ]
     return not all(_returns_super_result_unchanged(override) for override in overrides)
+
+
+def _is_super_deserialize_call(node: Optional[ast.AST]) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "deserialize"
+        and isinstance(node.func.value, ast.Call)
+        and isinstance(node.func.value.func, ast.Name)
+        and node.func.value.func.id == "super"
+    )
+
+
+def _super_result_names(definition: ast.AST) -> Set[str]:
+    """Return the names that are only ever bound to the result of ``super().deserialize(...)``."""
+    trusted_bindings = {
+        id(node.targets[0])
+        for node in ast.walk(definition)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and _is_super_deserialize_call(node.value)
+    }
+    trusted: Dict[str, bool] = {}
+    for node in ast.walk(definition):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            trusted[node.id] = trusted.get(node.id, True) and id(node) in trusted_bindings
+    return {name for name, only_super in trusted.items() if only_super}
+
+
+def _only_inspects(name: ast.Name, parent: ast.AST) -> bool:
+    """Tell whether a use of the result reads it without changing it or letting another name reach it."""
+    if isinstance(parent, ast.Attribute):
+        return parent.attr not in _MUTATING_METHODS
+    if isinstance(parent, ast.Subscript):
+        return parent.value is name and isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return parent.iter is name
+    if isinstance(parent, (ast.If, ast.While, ast.Assert, ast.IfExp)):
+        return parent.test is name
+    return isinstance(parent, (ast.Return, ast.Compare, ast.BoolOp, ast.UnaryOp))
 
 
 def _returns_super_result_unchanged(override: Any) -> bool:
@@ -163,54 +205,24 @@ def _returns_super_result_unchanged(override: Any) -> bool:
         source = textwrap.dedent(inspect.getsource(function))
     except (OSError, TypeError):
         return False
-    [definition] = ast.parse(source).body
-    if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    body = ast.parse(source).body
+    if len(body) != 1 or not isinstance(body[0], (ast.FunctionDef, ast.AsyncFunctionDef)):
         return False
+    [definition] = body
 
-    def is_super_call(node: Optional[ast.expr]) -> bool:
-        return (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "deserialize"
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "super"
-        )
-
-    # Names bound to the super result; a name bound to anything else as well cannot be trusted.
-    bound: Dict[str, bool] = {}
-    for node in ast.walk(definition):
-        targets: List[ast.expr] = []
-        value: Optional[ast.expr] = None
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
-            targets, value = [node.target], node.value
-        for target in targets:
-            if isinstance(target, ast.Name):
-                bound[target.id] = bound.get(target.id, True) and isinstance(node, ast.Assign) and is_super_call(value)
-    results = {name for name, from_super in bound.items() if from_super}
-
-    def is_result(node: ast.expr) -> bool:
-        return isinstance(node, ast.Name) and node.id in results
-
-    for node in ast.walk(definition):
-        # Item assignment or deletion, calls such as `result.pop(...)`, and passing the result to a function that may
-        # change it, such as `merge(extra, result)`.
-        if isinstance(node, ast.Call):
-            arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
-            if any(is_result(argument) for argument in arguments):
-                return False
-        if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            if isinstance(node.value, ast.Name) and node.value.id in results:
-                return False
-        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in results:
-            if node.attr in _MUTATING_METHODS:
-                return False
+    results = _super_result_names(definition)
+    # Only allow uses that read the result. Anything else, such as passing it to a function, binding it to another
+    # name, or storing an item in it, may change it.
+    for parent in ast.walk(definition):
+        for child in ast.iter_child_nodes(parent):
+            if isinstance(child, ast.Name) and child.id in results and isinstance(child.ctx, ast.Load):
+                if not _only_inspects(child, parent):
+                    return False
 
     returns = [node for node in ast.walk(definition) if isinstance(node, ast.Return)]
     return bool(returns) and all(
-        is_super_call(node.value) or (isinstance(node.value, ast.Name) and node.value.id in results) for node in returns
+        _is_super_deserialize_call(node.value) or (isinstance(node.value, ast.Name) and node.value.id in results)
+        for node in returns
     )
 
 
@@ -233,16 +245,25 @@ def _expected_stubs(modules: Sequence[ModuleType]) -> Dict[Path, str]:
 
 
 def _generated_stubs(modules: Sequence[ModuleType]) -> Iterator[Path]:
-    """Yield the stubs in the directories of the modules that this generator wrote, leaving hand-written stubs alone.
+    """Yield the stubs of the modules and packages that this generator wrote, leaving hand-written stubs alone.
 
-    Looking at whole directories also finds the stubs of modules that were deleted.
+    A package's whole directory is searched, which also finds the stubs of modules that were deleted. For a module
+    that is not a package only its own stub is looked at, so stubbing one module leaves the stubs of its siblings.
     """
-    directories = sorted({_stub_path(module).parent for module in modules if getattr(module, "__file__", None)})
-    for directory in directories:
-        for path in sorted(directory.glob("*.pyi")):
-            with path.open(encoding="utf-8") as stub:
-                if stub.readline().rstrip("\n") == HEADER:
-                    yield path
+    candidates = set()
+    for module in modules:
+        if not getattr(module, "__file__", None):
+            continue
+        candidates.add(_stub_path(module))
+        for directory in getattr(module, "__path__", []):
+            candidates.update(Path(directory).glob("*.pyi"))
+
+    for path in sorted(candidates):
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8") as stub:
+            if stub.readline().rstrip("\n") == HEADER:
+                yield path
 
 
 class _StubWriter:
@@ -273,10 +294,10 @@ class _StubWriter:
                 blocks.append(f"{name}: type[halogen.Schema[{self._render(schema.deserialized_type())}]]")
 
         # Local TypedDicts can refer to further local TypedDicts, so copy them until none is left.
-        copied: Set[type] = set()
-        while set(self.local_typed_dicts) - copied:
-            typed_dict = next(iter(set(self.local_typed_dicts) - copied))
-            copied.add(typed_dict)
+        copied = 0
+        while copied < len(self.local_typed_dicts):
+            typed_dict = list(self.local_typed_dicts)[copied]
+            copied += 1
             blocks.append(self._typed_dict_copy(typed_dict))
 
         blocks.append("def __getattr__(name: str) -> Any: ...")

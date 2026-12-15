@@ -1187,15 +1187,17 @@ Things to know:
   ``Any`` for code that imports them.
 * A schema whose ``deserialize`` override returns the result of ``super().deserialize(...)`` unchanged, for example
   after validating it, keeps its ``TypedDict``. Any other override deserializes to ``dict[str, Any]``, because the
-  generator cannot see what it returns. Passing the result to any function, such as ``validate(result)``, counts
-  as a change, because that function may change it.
+  generator cannot see what it returns. The override may only read the result: passing it to any function, such as
+  ``validate(result)``, or binding it to another name counts as a change, because the result may change through it.
+  Overrides in mixins count too.
 * Stubbed schemas derive from ``halogen.Schema``; inheritance between schemas is not kept.
 * A custom type is ``Any`` unless it declares what it deserializes to (see below).
 * Importing runs a module. Exclude modules with import side effects with ``--exclude PATTERN``.
 
 Run the generator again after changing a schema; it also removes the stubs it wrote for modules that no longer
-define schemas, and leaves hand-written stubs alone. ``--check`` only reports out-of-date stubs and exits with 1,
-for use in CI.
+define schemas, and leaves hand-written stubs alone. For a package it looks at every stub in the package's
+directory, which finds the stubs of deleted modules; for a single module only at that module's stub. ``--check``
+only reports out-of-date stubs and exits with 1, for use in CI.
 
 
 Declaring a TypedDict

@@ -6,7 +6,7 @@ import pytest
 
 from halogen.stubgen import module_stub
 
-from tests.typed.stub_fixtures import orders, overrides, people
+from tests.typed.stub_fixtures import orders, overrides, people, typed_dicts
 
 
 def test_module_stub_types_deserialized_data_of_schemas() -> None:
@@ -94,10 +94,26 @@ def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchang
 
     assert "class Validated(halogen.Schema[ValidatedData]): ..." in stub
     assert "class ValidatedChild(halogen.Schema[ValidatedChildData]): ..." in stub
+    assert "class Inspected(halogen.Schema[InspectedData]): ..." in stub
 
 
-@pytest.mark.parametrize("schema", ["Mutated", "Popped", "Rebuilt", "Reassigned", "ChildOfRebuilt", "PassedOn"])
+@pytest.mark.parametrize(
+    "schema",
+    ["Mutated", "Popped", "Rebuilt", "Reassigned", "ChildOfRebuilt", "PassedOn", "Aliased", "Unpacked", "Mixed"],
+)
 def test_module_stub_uses_plain_dict_when_override_may_change_result(schema: str) -> None:
     stub = module_stub(overrides, stubbed_modules={overrides.__name__})
 
     assert f"class {schema}(halogen.Schema[dict[str, Any]]): ..." in stub
+
+
+def test_module_stub_copies_typed_dicts_in_the_order_the_schemas_use_them() -> None:
+    stub = module_stub(typed_dicts, stubbed_modules={typed_dicts.__name__})
+
+    copies = [line for line in stub.splitlines() if line.endswith("(TypedDict):")]
+    assert copies == [
+        "class FirstData(TypedDict):",
+        "class SecondData(TypedDict):",
+        "class ThirdData(TypedDict):",
+        "class FourthData(TypedDict):",
+    ]

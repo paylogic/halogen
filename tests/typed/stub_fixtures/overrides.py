@@ -74,3 +74,47 @@ class PassedOn(halogen.Schema):
         result = super().deserialize(value, **kwargs)
         add_extra(data=result)
         return result
+
+
+class Aliased(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        data = result
+        data["extra"] = 1
+        return result
+
+
+class Unpacked(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        result, _ = {"other": 1}, None
+        return result
+
+
+class OtherResult:
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        return {"other": 1}
+
+
+class Mixed(OtherResult, halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+
+class Inspected(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        if result["name"] == "" or not result:
+            raise halogen.exceptions.ValidationError("Empty name.")
+        for key in result:
+            assert key
+        return result
