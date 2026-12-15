@@ -60,3 +60,17 @@ class Popped(halogen.Schema):
         result = super().deserialize(value, **kwargs)
         result.pop("name")
         return result
+
+
+def add_extra(data):
+    data["extra"] = 1
+
+
+class PassedOn(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        add_extra(data=result)
+        return result

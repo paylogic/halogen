@@ -191,9 +191,16 @@ def _returns_super_result_unchanged(override: Any) -> bool:
                 bound[target.id] = bound.get(target.id, True) and isinstance(node, ast.Assign) and is_super_call(value)
     results = {name for name, from_super in bound.items() if from_super}
 
+    def is_result(node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id in results
+
     for node in ast.walk(definition):
-        # Item assignment or deletion, and calls such as `result.pop(...)`, change the result. Passing the result to
-        # a function that changes it goes unnoticed.
+        # Item assignment or deletion, calls such as `result.pop(...)`, and passing the result to a function that may
+        # change it, such as `merge(extra, result)`.
+        if isinstance(node, ast.Call):
+            arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+            if any(is_result(argument) for argument in arguments):
+                return False
         if isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
             if isinstance(node.value, ast.Name) and node.value.id in results:
                 return False

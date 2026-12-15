@@ -1187,7 +1187,8 @@ Things to know:
   ``Any`` for code that imports them.
 * A schema whose ``deserialize`` override returns the result of ``super().deserialize(...)`` unchanged, for example
   after validating it, keeps its ``TypedDict``. Any other override deserializes to ``dict[str, Any]``, because the
-  generator cannot see what it returns. Passing the result to a function that changes it goes unnoticed.
+  generator cannot see what it returns. Passing the result to any function, such as ``validate(result)``, counts
+  as a change, because that function may change it.
 * Stubbed schemas derive from ``halogen.Schema``; inheritance between schemas is not kept.
 * A custom type is ``Any`` unless it declares what it deserializes to (see below).
 * Importing runs a module. Exclude modules with import side effects with ``--exclude PATTERN``.

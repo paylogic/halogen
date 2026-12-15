@@ -96,7 +96,7 @@ def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchang
     assert "class ValidatedChild(halogen.Schema[ValidatedChildData]): ..." in stub
 
 
-@pytest.mark.parametrize("schema", ["Mutated", "Popped", "Rebuilt", "Reassigned", "ChildOfRebuilt"])
+@pytest.mark.parametrize("schema", ["Mutated", "Popped", "Rebuilt", "Reassigned", "ChildOfRebuilt", "PassedOn"])
 def test_module_stub_uses_plain_dict_when_override_may_change_result(schema: str) -> None:
     stub = module_stub(overrides, stubbed_modules={overrides.__name__})
 
