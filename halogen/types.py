@@ -168,11 +168,11 @@ class ISODateTime(Type[datetime.datetime]):
         return super().deserialize(value)
 
 
-class ISOUTCDateTime(Type[datetime.datetime]):
-    """ISO-8601 datetime schema type in UTC timezone."""
+class _ISOUTCType(Type[T]):
+    """Base for ISO-8601 types in UTC timezone; subclasses set ``type`` to the ``isodate`` parser to use."""
 
-    type = "datetime"
-    message = "'{val}' is not a valid ISO-8601 datetime"
+    type: str
+    message: str
 
     def format_as_utc(self, value):
         """Format UTC times."""
@@ -188,7 +188,7 @@ class ISOUTCDateTime(Type[datetime.datetime]):
 
         return super().serialize(self.format_as_utc(value), **kwargs)
 
-    def deserialize(self, value: Any, **kwargs: Any) -> datetime.datetime:
+    def deserialize(self, value: Any, **kwargs: Any) -> T:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
@@ -202,17 +202,18 @@ class ISOUTCDateTime(Type[datetime.datetime]):
         return super().deserialize(value)
 
 
-class ISOUTCDate(ISOUTCDateTime):
+class ISOUTCDateTime(_ISOUTCType[datetime.datetime]):
+    """ISO-8601 datetime schema type in UTC timezone."""
+
+    type = "datetime"
+    message = "'{val}' is not a valid ISO-8601 datetime"
+
+
+class ISOUTCDate(_ISOUTCType[datetime.date]):
     """ISO-8601 date schema type in UTC timezone."""
 
     type = "date"
     message = "'{val}' is not a valid ISO-8601 date"
-
-    def deserialized_type(self) -> Any:
-        return datetime.date
-
-    def deserialize(self, value: Any, **kwargs: Any) -> datetime.date:  # type: ignore[override]
-        return super().deserialize(value, **kwargs)
 
 
 class String(Type[str]):

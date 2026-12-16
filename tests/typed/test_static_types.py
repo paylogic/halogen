@@ -41,6 +41,7 @@ def test_types_deserialize_to_their_python_type() -> None:
     assert_type(halogen.types.Boolean().deserialize("true"), bool)
     assert_type(halogen.types.ISODateTime().deserialize("2020-01-01T00:00:00"), datetime.datetime)
     assert_type(halogen.types.ISOUTCDateTime().deserialize("2020-01-01T00:00:00Z"), datetime.datetime)
+    assert_type(halogen.types.ISOUTCDate().deserialize("2020-01-01"), datetime.date)
     assert_type(halogen.types.Enum(Colour).deserialize("RED"), Colour)
     assert_type(halogen.types.Amount(["EUR"], Money).deserialize("EUR1"), Money)
     assert_type(halogen.types.Nullable(halogen.types.Int()).deserialize(None), Optional[int])

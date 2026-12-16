@@ -13,6 +13,7 @@ Changelog
 * Added ``halogen.typing``: ``find_mismatches`` checks a schema against its ``TypedDict``, and
   ``python -m halogen.typing <module>`` writes ``TypedDict`` classes for a module's schemas.
 * Ship ``py.typed``.
+* ``ISOUTCDate`` no longer subclasses ``ISOUTCDateTime``; both now extend a shared base.
 * Require Python 3.9 or newer, which 2.0.0 already needed, and ``typing_extensions``.
 
 2.1.1
