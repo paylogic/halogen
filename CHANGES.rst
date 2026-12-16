@@ -1,6 +1,21 @@
 Changelog
 =========
 
+2.2.0
+-----
+
+* Typed deserialization: ``Schema[TypedDict]`` makes ``Schema.deserialize`` return that ``TypedDict`` for type
+  checkers, and ``Type[T]`` declares what a type deserializes to.
+* Added ``Type.deserialized_type()``.
+* Added ``python -m halogen.stubgen``, which writes type stubs that type what the schemas of a package deserialize,
+  without changes to the schemas. ``--output-dir`` writes them to a partial stub package instead of next to the
+  modules.
+* Added ``halogen.typing``: ``find_mismatches`` checks a schema against its ``TypedDict``, and
+  ``python -m halogen.typing <module>`` writes ``TypedDict`` classes for a module's schemas.
+* Ship ``py.typed``.
+* ``ISOUTCDate`` no longer subclasses ``ISOUTCDateTime``; both now extend a shared base.
+* Require Python 3.9 or newer, which 2.0.0 already needed, and ``typing_extensions``.
+
 2.1.1
 -----
 

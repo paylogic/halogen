@@ -1,0 +1,143 @@
+"""Tests for writing TypedDict source code for halogen schemas."""
+
+import sys
+import textwrap
+from typing import Any
+
+import pytest
+from typing_extensions import TypedDict
+
+import halogen
+from halogen.typing import main, typed_dict_source
+
+
+class Address(halogen.Schema):
+    city = halogen.Attr(halogen.types.String())
+
+
+class Customer(halogen.Schema):
+    self = halogen.Link(attr=lambda value: "/customers/1")
+    name = halogen.Attr(halogen.types.String())
+    nickname = halogen.Attr(halogen.types.Nullable(halogen.types.String()), required=False)
+    addresses = halogen.Attr(halogen.types.List(Address))
+    note = halogen.Attr(halogen.types.Type())
+
+
+def test_typed_dict_source_describes_deserialized_data_of_schemas() -> None:
+    source = typed_dict_source([Address, Customer])
+
+    assert source == textwrap.dedent("""\
+        class AddressData(TypedDict):
+            city: str
+
+
+        class CustomerData(TypedDict):
+            name: str
+            nickname: NotRequired[Optional[str]]
+            addresses: list[AddressData]
+            note: Any
+        """)
+
+
+def test_typed_dict_source_writes_nested_schemas_before_schemas_that_use_them() -> None:
+    source = typed_dict_source([Customer, Address])
+
+    assert source.index("class AddressData") < source.index("class CustomerData")
+
+
+class AddressRecord(TypedDict):
+    city: str
+
+
+class TypedAddress(halogen.Schema[AddressRecord]):
+    city = halogen.Attr(halogen.types.String())
+
+
+@pytest.mark.parametrize(
+    ("nested", "annotation"),
+    [
+        pytest.param(TypedAddress, "AddressRecord", id="declared-typed-dict"),
+        pytest.param(Address, "dict[str, Any]", id="schema-outside-batch"),
+    ],
+)
+def test_typed_dict_source_refers_to_nested_schema_outside_batch(nested: Any, annotation: str) -> None:
+    class Shipment(halogen.Schema):
+        destination = halogen.Attr(nested)
+
+    source = typed_dict_source([Shipment])
+
+    assert source == f"class ShipmentData(TypedDict):\n    destination: {annotation}\n"
+
+
+def test_main_prints_typed_dicts_for_schemas_defined_in_module(capsys: pytest.CaptureFixture) -> None:
+    main([__name__, "--suffix", "Payload"])
+
+    assert capsys.readouterr().out.startswith("class AddressPayload(TypedDict):\n    city: str\n")
+
+
+def test_typed_dict_source_types_value_as_any_when_callable_default_declares_no_return_type() -> None:
+    class Tagged(halogen.Schema):
+        tags = halogen.Attr(halogen.types.List(halogen.types.String()), default=lambda: None)
+
+    source = typed_dict_source([Tagged])
+
+    assert "    tags: Any\n" in source
+
+
+needs_union_operator = pytest.mark.skipif(sys.version_info < (3, 10), reason="`X | Y` needs Python 3.10")
+
+
+@needs_union_operator
+@pytest.mark.parametrize(
+    ("annotation", "rendered"),
+    [
+        pytest.param("int | None", "Optional[int]", id="optional"),
+        pytest.param("int | str", "Union[int, str]", id="union"),
+    ],
+)
+def test_typed_dict_source_renders_union_operator_like_typing_union(annotation: str, rendered: str) -> None:
+    class Custom(halogen.types.Type):
+        def deserialized_type(self) -> Any:
+            return eval(annotation)
+
+    class Value(halogen.Schema):
+        value = halogen.Attr(Custom())
+
+    source = typed_dict_source([Value])
+
+    assert f"    value: {rendered}\n" in source
+
+
+def test_typed_dict_source_adds_default_without_required_keys_of_nested_schema() -> None:
+    class Shipment(halogen.Schema):
+        address = halogen.Attr(Address, default={})
+
+    source = typed_dict_source([Address, Shipment])
+
+    assert "    address: Union[AddressData, dict]\n" in source
+
+
+def _recursive_tree(default: Any) -> Any:
+    class Tree(halogen.Schema):
+        name = halogen.Attr(halogen.types.String())
+
+    child = halogen.Attr(halogen.types.Nullable(Tree), default=default)
+    child.name = "child"
+    Tree.__attrs__["child"] = child
+    return Tree
+
+
+@pytest.mark.parametrize(
+    ("default", "annotation"),
+    [
+        (None, "Optional[TreeData]"),
+        ({"name": "leaf", "child": None}, "TreeData"),
+        ({"name": "leaf", "child": 1}, "Union[TreeData, dict]"),
+    ],
+)
+def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, annotation: str) -> None:
+    tree = _recursive_tree(default)
+
+    source = typed_dict_source([tree])
+
+    assert f"    child: {annotation}\n" in source
