@@ -30,23 +30,30 @@ def resolve_type_argument(cls: type, generic: type) -> Any:
 
     The nearest parametrized base wins, so ``class Name(String)`` resolves ``str`` through ``String(Type[str])``.
     """
-    # The same TypeVar can have a different binding at each step of the MRO.
+    # Map each intermediate base class to the concrete TypeVar bindings passed to it by subclasses.
+    # Scoped per class because the same TypeVar can be rebound at each MRO step (e.g. Many[int] -> Base[list[T]]).
     bindings: typing.Dict[type, typing.Dict[TypeVar, Any]] = {}
     for klass in cls.__mro__:
         substitutions = bindings.get(klass, {})
+        # Walk __orig_bases__ directly on klass so inherited generic bases are only processed on their declaring class.
         for base in klass.__dict__.get("__orig_bases__", ()):
             origin = typing.get_origin(base)
             if not (isinstance(origin, type) and issubclass(origin, generic)):
                 continue
+            # Resolve forward references in klass's module and substitute TypeVars bound by subclasses of klass.
             args = tuple(_resolve_annotation(arg, klass, substitutions) for arg in typing.get_args(base))
             if origin is generic and len(args) == 1:
+                # Found a direct parametrization of `generic`; return the first concrete one in MRO order.
                 if _is_concrete(args[0]):
                     return args[0]
             else:
+                # Intermediate generic base: forward concrete arguments down to `origin` for when we visit it later.
                 params = getattr(origin, "__parameters__", ())
                 if len(params) == len(args):
                     origin_bindings = bindings.setdefault(origin, {})
                     for param, arg in zip(params, args):
+                        # Only record concrete bindings so an unparametrized mixin earlier in the MRO cannot block
+                        # a concrete specialization; setdefault lets the nearest concrete subclass win.
                         if _is_concrete(arg):
                             origin_bindings.setdefault(param, arg)
     return Any
