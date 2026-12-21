@@ -2,7 +2,7 @@
 
 import inspect
 from collections import OrderedDict, namedtuple
-from typing import TYPE_CHECKING, Any, Dict, Iterable, Optional, Type, TypeVar, Union, cast, overload
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Type, TypeVar, Union, cast, overload
 
 from cached_property import cached_property
 from typing_extensions import Annotated
@@ -382,7 +382,7 @@ class Curie(object):
 class Embedded(Attr):
     """Embedded attribute of schema."""
 
-    def __init__(self, attr_type: Union["halogen.Schema", "halogen.types.List"], attr=None, curie=None, required=True):
+    def __init__(self, attr_type: Union[Type["_Schema[Any]"], types.List[Any]], attr=None, curie=None, required=True):
         """Embedded constructor.
 
         :param attr_type: Type, Schema or constant that does the type conversion of the attribute.
@@ -481,7 +481,12 @@ class _Schema(types.Type[D]):
 
     @overload
     @classmethod
-    def deserialize(cls, value: Any, output: object, **kwargs: Any) -> None: ...
+    def deserialize(cls, value: Any, output: Mapping[Any, Any], **kwargs: Any) -> None: ...
+
+    # An arbitrary object may be None, in which case deserialize returns the data.
+    @overload
+    @classmethod
+    def deserialize(cls, value: Any, output: object, **kwargs: Any) -> Optional[D]: ...
 
     @classmethod
     def deserialize(  # type: ignore[override]

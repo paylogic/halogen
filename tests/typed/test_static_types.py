@@ -55,6 +55,22 @@ def test_schema_deserializes_to_its_typed_dict() -> None:
     assert_type(Person.serialize({"name": "Ada"}), Dict[str, Any])
 
 
+def test_schema_returns_optional_data_for_optional_output() -> None:
+    def deserialize(output: Optional[Dict[str, Any]]) -> None:
+        assert_type(Person.deserialize({"name": "Ada"}, output=output), Optional[PersonData])
+
+    deserialize(None)
+    deserialize({})
+
+
+def test_embedded_accepts_schema_class() -> None:
+    class LinkedPerson(Person):
+        self = halogen.Link()
+
+    assert_type(halogen.Embedded(LinkedPerson), halogen.Embedded)
+    assert_type(halogen.Embedded(halogen.types.List(LinkedPerson)), halogen.Embedded)
+
+
 class Total:
     def __init__(self, total: int) -> None:
         self.total = total

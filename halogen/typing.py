@@ -173,7 +173,13 @@ def typed_dict_source(schemas: Sequence[Type[_Schema[Any]]], suffix: str = "Data
     The source needs ``Any``, ``Optional``, ``NotRequired``, ``TypedDict`` and the referenced classes imported.
     """
     schema_names = {schema: f"{schema.__name__}{suffix}" for schema in schemas}
-    blocks = [_typed_dict_block(schema, schema_names) for schema in _dependencies_first(schemas)]
+    # Cycles need forward references until the corresponding class has been defined.
+    references = {schema: repr(name) for schema, name in schema_names.items()}
+    blocks = []
+    for schema in _dependencies_first(schemas):
+        name = schema_names[schema]
+        blocks.append(_typed_dict_block(schema, name, references))
+        references[schema] = name
     return "\n\n\n".join(blocks) + "\n"
 
 
@@ -444,14 +450,14 @@ def _typed_dict_source_block(name: str, fields: Sequence[Tuple[str, str]]) -> st
     return "\n".join(lines)
 
 
-def _typed_dict_block(schema: Type[_Schema[Any]], schema_names: Mapping[type, str]) -> str:
+def _typed_dict_block(schema: Type[_Schema[Any]], data_name: str, schema_names: Mapping[type, str]) -> str:
     fields = []
     for name, attr in _deserialized_attrs(schema).items():
         annotation = render(_returned_type(attr), schema_names)
         if not _always_returned(attr):
             annotation = f"NotRequired[{annotation}]"
         fields.append((name, annotation))
-    return _typed_dict_source_block(schema_names[schema], fields)
+    return _typed_dict_source_block(data_name, fields)
 
 
 if __name__ == "__main__":

@@ -308,6 +308,13 @@ def test_find_mismatches_treats_union_operator_like_typing_union(attr_type: Any,
     assert mismatches == []
 
 
+def test_find_mismatches_resolves_forward_reference_in_declaring_module() -> None:
+    class Child(postponed.Forward):
+        pass
+
+    assert find_mismatches(Child) == []
+
+
 @pytest.mark.parametrize("schema", [postponed.Nicknamed, postponed.Named])
 def test_find_mismatches_reads_required_keys_of_postponed_annotations(schema: Type[halogen.Schema]) -> None:
     mismatches = find_mismatches(schema)
@@ -332,6 +339,21 @@ def test_find_mismatches_resolves_multi_parameter_generic_schema_and_type() -> N
         age = halogen.Attr(IntTag())
 
     assert find_mismatches(Concrete) == []
+
+
+def test_deserialized_type_rebinds_reused_type_variable_in_generic_base() -> None:
+    T = TypeVar("T")
+
+    class Base(halogen.types.Type[T]):
+        pass
+
+    class Many(Base[list[T]]):
+        pass
+
+    class Ints(Many[int]):
+        pass
+
+    assert Ints().deserialized_type() == list[int]
 
 
 def test_find_mismatches_handles_amount_with_factory_function() -> None:

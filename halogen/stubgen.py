@@ -426,16 +426,22 @@ def _generated_stubs(
     leaves the stubs of its siblings.
     """
     candidates = set()
+    packages = {}
     for module in modules:
         if not getattr(module, "__file__", None):
             continue
         candidates.add(_stub_path(module, output_dir))
         for directory in _stub_dirs(module, output_dir):
-            candidates.update(
-                path
-                for path in directory.glob("*.pyi")
-                if path.name == "__init__.pyi" or not _is_excluded(f"{module.__name__}.{path.stem}", exclude)
-            )
+            packages[directory] = module.__name__
+
+    for directory, package in packages.items():
+        if any(parent in packages for parent in directory.parents):
+            continue
+        for path in directory.rglob("*.pyi"):
+            relative = path.relative_to(directory)
+            parts = relative.parent.parts if path.name == "__init__.pyi" else relative.with_suffix("").parts
+            if not _is_excluded(".".join((package, *parts)), exclude):
+                candidates.add(path)
 
     for path in sorted(candidates):
         if path.is_file() and _is_generated(path):

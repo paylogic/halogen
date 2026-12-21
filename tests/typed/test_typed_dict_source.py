@@ -2,7 +2,7 @@
 
 import sys
 import textwrap
-from typing import Any, Callable, Literal, Mapping, Tuple
+from typing import Any, Callable, Literal, Mapping, Optional, Tuple, Union, get_type_hints
 
 import pytest
 from typing_extensions import Annotated, TypedDict
@@ -128,19 +128,21 @@ def _recursive_tree(default: Any) -> Any:
 
 
 @pytest.mark.parametrize(
-    ("default", "annotation"),
+    ("default", "other_type"),
     [
-        (None, "Optional[TreeData]"),
-        ({"name": "leaf", "child": None}, "Union[TreeData, dict]"),
-        ({"name": "leaf", "child": 1}, "Union[TreeData, dict]"),
+        (None, type(None)),
+        ({"name": "leaf", "child": None}, dict),
+        ({"name": "leaf", "child": 1}, dict),
     ],
 )
-def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, annotation: str) -> None:
+def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, other_type: type) -> None:
     tree = _recursive_tree(default)
+    namespace: dict[str, Any] = {"TypedDict": TypedDict, "Optional": Optional, "Union": Union}
 
-    source = typed_dict_source([tree])
+    exec(typed_dict_source([tree]), namespace)
 
-    assert f"    child: {annotation}\n" in source
+    data = namespace["TreeData"]
+    assert get_type_hints(data, globalns=namespace)["child"] == Union[data, other_type]
 
 
 @pytest.mark.parametrize(

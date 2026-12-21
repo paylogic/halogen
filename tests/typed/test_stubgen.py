@@ -147,6 +147,13 @@ def test_module_stub_copies_typed_dicts_in_the_order_the_schemas_use_them() -> N
     ]
 
 
+def test_module_stub_keeps_forward_referenced_typed_dict() -> None:
+    stub = module_stub(postponed, stubbed_modules={postponed.__name__})
+
+    assert "class Forward(halogen.Schema[Record]): ..." in stub
+    assert "class Record(TypedDict):\n    name: str\n" in stub
+
+
 def test_module_stub_keeps_required_and_not_required_keys_of_postponed_annotations() -> None:
     stub = module_stub(postponed, stubbed_modules={postponed.__name__})
 

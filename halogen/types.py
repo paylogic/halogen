@@ -3,7 +3,9 @@
 import datetime
 import decimal
 import enum
+import sys
 import typing
+from types import SimpleNamespace
 from typing import Any, Callable, Generic, Iterable, Optional, TypeVar, Union
 
 import dateutil.parser
@@ -26,23 +28,34 @@ def resolve_type_argument(cls: type, generic: type) -> Any:
 
     The nearest parametrized base wins, so ``class Name(String)`` resolves ``str`` through ``String(Type[str])``.
     """
-    substitutions: typing.Dict[TypeVar, Any] = {}
+    # The same TypeVar can have a different binding at each step of the MRO.
+    bindings: typing.Dict[type, typing.Dict[TypeVar, Any]] = {}
     for klass in cls.__mro__:
+        substitutions = bindings.get(klass, {})
         for base in klass.__dict__.get("__orig_bases__", ()):
             origin = typing.get_origin(base)
             if not (isinstance(origin, type) and issubclass(origin, generic)):
                 continue
-            args = typing.get_args(base)
+            args = tuple(_resolve_forward_ref(arg, klass) for arg in typing.get_args(base))
             if origin is generic and len(args) == 1:
                 resolved = _substitute_type_vars(args[0], substitutions)
                 if not isinstance(resolved, TypeVar):
                     return resolved
             else:
                 params = getattr(origin, "__parameters__", ())
-                if len(params) == len(args):
-                    for param, arg in zip(params, args):
-                        substitutions.setdefault(param, _substitute_type_vars(arg, substitutions))
+                if len(params) == len(args) and origin not in bindings:
+                    bindings[origin] = {
+                        param: _substitute_type_vars(arg, substitutions) for param, arg in zip(params, args)
+                    }
     return Any
+
+
+def _resolve_forward_ref(arg: Any, owner: type) -> Any:
+    if not isinstance(arg, typing.ForwardRef):
+        return arg
+    # Generic bases are not part of the class annotations that get_type_hints reads.
+    holder = SimpleNamespace(__annotations__={"arg": arg})
+    return typing.get_type_hints(holder, globalns=vars(sys.modules[owner.__module__]), localns={})["arg"]
 
 
 def _substitute_type_vars(annotation: Any, substitutions: typing.Mapping[TypeVar, Any]) -> Any:

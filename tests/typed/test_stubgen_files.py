@@ -160,6 +160,27 @@ def test_write_stubs_removes_generated_stub_of_deleted_module_from_output_dir(
     assert not stale.exists()
 
 
+@pytest.mark.parametrize("separate", [False, True], ids=["inline", "output-dir"])
+def test_stubgen_detects_and_removes_deleted_subpackage_unless_excluded(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path, separate: bool
+) -> None:
+    package = make_package({})
+    modules = import_modules([package])
+    output_dir = tmp_path / "typings" if separate else None
+    root = output_dir / f"{package}-stubs" if output_dir else tmp_path / package
+    deleted = root / "old" / "models"
+    deleted.mkdir(parents=True)
+    stale = [deleted / "__init__.pyi", deleted / "person.pyi"]
+    for path in stale:
+        path.write_text(f"{HEADER}\n", encoding="utf-8")
+
+    assert outdated_stubs(modules, output_dir, exclude=[f"{package}.old"]) == []
+    assert write_stubs(modules, output_dir, exclude=[f"{package}.old"]) == []
+    assert outdated_stubs(modules, output_dir) == stale
+    assert write_stubs(modules, output_dir) == stale
+    assert not any(path.exists() for path in stale)
+
+
 def test_write_stubs_marks_stub_package_in_output_dir_as_partial(
     make_package: Callable[[Dict[str, str]], str], tmp_path: Path
 ) -> None:

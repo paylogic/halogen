@@ -5,6 +5,14 @@ from typing_extensions import NotRequired, Required, TypedDict
 import halogen
 
 
+class Forward(halogen.Schema["Record"]):
+    name = halogen.Attr(halogen.types.String())
+
+
+class Record(TypedDict):
+    name: str
+
+
 class NicknamedData(TypedDict):
     name: str
     nickname: NotRequired[str]
