@@ -202,3 +202,34 @@ class OutputSetInKwargs(halogen.Schema):
     def deserialize(cls, value, **kwargs):
         kwargs["output"] = {}
         return super().deserialize(value, **kwargs)
+
+
+class KwargsPassedByName(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        add_extra(data=kwargs)
+        return super().deserialize(value, **kwargs)
+
+
+class ImplicitNoneReturn(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    def deserialize(cls, value, **kwargs):
+        result = super().deserialize(value, **kwargs)
+        if result["name"]:
+            return result
+
+
+class AsyncOverride(halogen.Schema):
+    name = halogen.Attr(halogen.types.String())
+
+    @classmethod
+    async def deserialize(cls, value, **kwargs):
+        return super().deserialize(value, **kwargs)
+
+
+class NestedOverride(halogen.Schema):
+    item = halogen.Attr(Rebuilt)

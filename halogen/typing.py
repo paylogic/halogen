@@ -11,11 +11,29 @@ Neither function can see changes a schema makes by overriding ``deserialize``.
 """
 
 import argparse
+import enum
 import importlib
 import inspect
+import keyword
 import sys
 import types
-from typing import AbstractSet, Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Type, Union
+from typing import (
+    AbstractSet,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Type,
+    Union,
+    cast,
+)
 
 import typing_extensions
 from typing_extensions import (
@@ -34,6 +52,7 @@ from halogen.types import Type as HalogenType, resolve_type_argument
 _NONE = type(None)
 # The type of `X | Y` unions, from Python 3.10.
 _UNION_TYPE = getattr(types, "UnionType", Union)
+_LITERALS = (Literal, typing_extensions.Literal)
 _EMPTY_CONTAINERS = (list, dict, set, frozenset, tuple)
 # From typing_extensions 4.9.
 _READ_ONLY = getattr(typing_extensions, "ReadOnly", Annotated)
@@ -65,6 +84,10 @@ def render(
         return "None"
     if annotation is Any:
         return "Any"
+    if annotation is Ellipsis:
+        return "..."
+    if isinstance(annotation, list):
+        return f"[{', '.join(render(item, schema_names, class_name) for item in annotation)}]"
 
     origin = _origin(annotation)
     if origin is None:
@@ -74,13 +97,28 @@ def render(
 
     arguments = get_args(annotation)
     if origin is Annotated:
-        dict_type, schema = arguments
-        return schema_names.get(schema) or render(dict_type, schema_names, class_name)
+        schema = _annotated_schema(annotation)
+        if schema is not None:
+            return schema_names.get(schema) or render(arguments[0], schema_names, class_name)
+        return render(arguments[0], schema_names, class_name)
+    if origin in _LITERALS:
+        rendered_args = ", ".join(
+            f"{render(type(arg), schema_names, class_name)}.{arg.name}" if isinstance(arg, enum.Enum) else repr(arg)
+            for arg in arguments
+        )
+        return f"Literal[{rendered_args}]"
     if origin is Union and len(arguments) == 2 and _NONE in arguments:
         [nested] = [argument for argument in arguments if argument is not _NONE]
         return f"Optional[{render(nested, schema_names, class_name)}]"
+    if origin is tuple and not arguments:
+        return "tuple[()]"
 
-    name = "Union" if origin is Union else origin.__name__
+    if origin is Union:
+        name = "Union"
+    elif class_name is not None and isinstance(origin, type):
+        name = class_name(cast(type, origin))
+    else:
+        name = getattr(origin, "__name__", repr(origin))
     return f"{name}[{', '.join(render(argument, schema_names, class_name) for argument in arguments)}]"
 
 
@@ -230,6 +268,15 @@ def _default(attr: Attr) -> Any:
     return default
 
 
+def _annotated_schema(annotation: Any) -> Optional[Type[_Schema[Any]]]:
+    """Return the schema attached to halogen's ``Annotated[Dict[str, Any], schema]``, or None."""
+    if get_origin(annotation) is Annotated:
+        arguments = get_args(annotation)
+        if len(arguments) == 2 and isinstance(arguments[1], _SchemaType):
+            return cast(Type[_Schema[Any]], arguments[1])
+    return None
+
+
 def _attr_accepts(attr: Attr, value: Any) -> bool:
     """Tell whether a value is of the type an attribute adds to the deserialized data.
 
@@ -238,10 +285,15 @@ def _attr_accepts(attr: Attr, value: Any) -> bool:
     """
     if not HalogenType.is_type(attr.attr_type):
         return True
-    if _value_matches(value, attr.attr_type.deserialized_type()):
-        return True
+    returned = attr.attr_type.deserialized_type()
     if not hasattr(attr, "default"):
-        return False
+        return _value_matches(value, returned)
+    if returned is Any:
+        return True
+
+    members = [member for member in _union_members(returned) if member is not _NONE]
+    if any(_value_matches(value, member) for member in members):
+        return True
 
     default = _default(attr)
     default_type = _callable_return_type(default) if callable(default) else type(default)
@@ -283,7 +335,10 @@ def _value_matches(value: Any, annotation: Any) -> bool:
     if origin is Union:
         return any(_value_matches(value, argument) for argument in arguments)
     if origin is Annotated:
-        attrs = _deserialized_attrs(arguments[1])
+        schema = _annotated_schema(annotation)
+        if schema is None:
+            return _value_matches(value, arguments[0])
+        attrs = _deserialized_attrs(schema)
         return (
             isinstance(value, dict)
             and {name for name, attr in attrs.items() if _always_returned(attr)} <= value.keys()
@@ -318,6 +373,8 @@ def _items_match(value: Any, hints: Mapping[str, Any], required_keys: AbstractSe
 
 def _is_compatible(declared: Any, returned: Any) -> bool:
     """Tell whether a declared annotation matches the type the schema returns; ``Any`` matches everything."""
+    if get_origin(declared) is Annotated:
+        declared = get_args(declared)[0]
     if get_origin(returned) is Annotated:
         returned = get_args(returned)[0]
     if returned is Any or declared is Any:
@@ -341,7 +398,11 @@ def _is_compatible(declared: Any, returned: Any) -> bool:
 def _referenced_schemas(annotation: Any) -> Iterator[type]:
     """Yield the schemas without a TypedDict whose data the annotation contains."""
     if get_origin(annotation) is Annotated:
-        yield get_args(annotation)[1]
+        schema = _annotated_schema(annotation)
+        if schema is not None:
+            yield schema
+            return
+        yield from _referenced_schemas(get_args(annotation)[0])
         return
     for argument in get_args(annotation):
         yield from _referenced_schemas(argument)
@@ -366,17 +427,31 @@ def _dependencies_first(schemas: Sequence[Type[_Schema[Any]]]) -> List[Type[_Sch
     return ordered
 
 
+def _typed_dict_source_block(name: str, fields: Sequence[Tuple[str, str]]) -> str:
+    """Format a TypedDict definition, using functional syntax when any key is not a valid identifier."""
+    if all(key.isidentifier() and not keyword.iskeyword(key) for key, _ in fields):
+        lines = [f"class {name}(TypedDict):"]
+        for key, annotation in fields:
+            lines.append(f"    {key}: {annotation}")
+        if len(lines) == 1:
+            lines.append("    pass")
+        return "\n".join(lines)
+
+    lines = [f'{name} = TypedDict(\n    "{name}",\n    {{']
+    for key, annotation in fields:
+        lines.append(f"        {key!r}: {annotation},")
+    lines.append("    },\n)")
+    return "\n".join(lines)
+
+
 def _typed_dict_block(schema: Type[_Schema[Any]], schema_names: Mapping[type, str]) -> str:
-    lines = [f"class {schema_names[schema]}(TypedDict):"]
+    fields = []
     for name, attr in _deserialized_attrs(schema).items():
         annotation = render(_returned_type(attr), schema_names)
         if not _always_returned(attr):
             annotation = f"NotRequired[{annotation}]"
-        lines.append(f"    {name}: {annotation}")
-
-    if len(lines) == 1:
-        lines.append("    pass")
-    return "\n".join(lines)
+        fields.append((name, annotation))
+    return _typed_dict_source_block(schema_names[schema], fields)
 
 
 if __name__ == "__main__":

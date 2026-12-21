@@ -26,15 +26,32 @@ def resolve_type_argument(cls: type, generic: type) -> Any:
 
     The nearest parametrized base wins, so ``class Name(String)`` resolves ``str`` through ``String(Type[str])``.
     """
+    substitutions: typing.Dict[TypeVar, Any] = {}
     for klass in cls.__mro__:
         for base in klass.__dict__.get("__orig_bases__", ()):
             origin = typing.get_origin(base)
             if not (isinstance(origin, type) and issubclass(origin, generic)):
                 continue
-            [argument] = typing.get_args(base)
-            if not isinstance(argument, TypeVar):
-                return argument
+            args = typing.get_args(base)
+            if origin is generic and len(args) == 1:
+                resolved = _substitute_type_vars(args[0], substitutions)
+                if not isinstance(resolved, TypeVar):
+                    return resolved
+            else:
+                params = getattr(origin, "__parameters__", ())
+                if len(params) == len(args):
+                    for param, arg in zip(params, args):
+                        substitutions.setdefault(param, _substitute_type_vars(arg, substitutions))
     return Any
+
+
+def _substitute_type_vars(annotation: Any, substitutions: typing.Mapping[TypeVar, Any]) -> Any:
+    if isinstance(annotation, TypeVar):
+        return substitutions.get(annotation, annotation)
+    params = getattr(annotation, "__parameters__", ())
+    if params and any(param in substitutions for param in params):
+        return annotation[tuple(substitutions.get(param, param) for param in params)]
+    return annotation
 
 
 class Type(Generic[T]):
@@ -297,7 +314,12 @@ class Amount(Type[A]):
         super().__init__(**kwargs)
 
     def deserialized_type(self) -> Any:
-        return self.amount_class
+        if isinstance(self.amount_class, type):
+            return self.amount_class
+        try:
+            return typing.get_type_hints(self.amount_class).get("return", Any)
+        except (NameError, TypeError):
+            return Any
 
     def amount_object_to_dict(self, amount) -> dict[str, str]:
         """Return the dictionary representation of an Amount object.

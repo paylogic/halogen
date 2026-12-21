@@ -285,3 +285,46 @@ def test_write_stubs_skips_submodules_of_excluded_package_among_given_modules(
     written = write_stubs(import_modules([package]), exclude=[f"{package}.sub"])
 
     assert written == [tmp_path / package / "other.pyi"]
+
+
+def test_write_stubs_imports_generic_origins_and_avoids_local_typed_dict_collisions(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package(
+        {
+            "other.py": """\
+                class Payload:
+                    pass
+                """,
+            "schemas.py": """\
+                from typing import Literal, Mapping, Tuple
+                from typing_extensions import TypedDict
+                import halogen
+                from .other import Payload as ExternalPayload
+
+                class Payload(TypedDict):
+                    tag: Literal["a", "b"]
+                    counts: Mapping[str, Tuple[int, ...]]
+
+                class ExternalType(halogen.types.Type[ExternalPayload]):
+                    pass
+
+                class First(halogen.Schema):
+                    ext = halogen.Attr(ExternalType())
+
+                class Second(halogen.Schema[Payload]):
+                    tag = halogen.Attr(halogen.types.String())
+                """,
+        }
+    )
+
+    [stub_path] = write_stubs(import_modules([package]))
+    stub = stub_path.read_text(encoding="utf-8")
+
+    assert "from typing import Any, Literal\n" in stub
+    assert "from collections.abc import Mapping\n" in stub
+    assert f"from {package}.other import Payload as Payload_2\n" in stub
+    assert "    ext: Payload_2\n" in stub
+    assert "    tag: Literal['a', 'b']\n" in stub
+    assert "    counts: Mapping[str, tuple[int, ...]]\n" in stub
+    assert "class Payload(TypedDict):\n" in stub

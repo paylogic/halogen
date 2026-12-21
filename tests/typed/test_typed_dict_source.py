@@ -2,10 +2,10 @@
 
 import sys
 import textwrap
-from typing import Any
+from typing import Any, Callable, Literal, Mapping, Tuple
 
 import pytest
-from typing_extensions import TypedDict
+from typing_extensions import Annotated, TypedDict
 
 import halogen
 from halogen.typing import main, typed_dict_source
@@ -131,7 +131,7 @@ def _recursive_tree(default: Any) -> Any:
     ("default", "annotation"),
     [
         (None, "Optional[TreeData]"),
-        ({"name": "leaf", "child": None}, "TreeData"),
+        ({"name": "leaf", "child": None}, "Union[TreeData, dict]"),
         ({"name": "leaf", "child": 1}, "Union[TreeData, dict]"),
     ],
 )
@@ -141,3 +141,60 @@ def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, annota
     source = typed_dict_source([tree])
 
     assert f"    child: {annotation}\n" in source
+
+
+@pytest.mark.parametrize(
+    ("annotation", "rendered"),
+    [
+        pytest.param(Literal["a", 1], "Literal['a', 1]", id="literal"),
+        pytest.param(Tuple[int, ...], "tuple[int, ...]", id="variadic-tuple"),
+        pytest.param(Callable[[int, str], bool], "Callable[[int, str], bool]", id="callable"),
+        pytest.param(Mapping[str, int], "Mapping[str, int]", id="mapping"),
+        pytest.param(Annotated[str, "meta", "extra"], "str", id="user-annotated"),
+    ],
+)
+def test_typed_dict_source_renders_complex_typing_constructs(annotation: Any, rendered: str) -> None:
+    class Custom(halogen.types.Type):
+        def deserialized_type(self) -> Any:
+            return annotation
+
+    class Value(halogen.Schema):
+        value = halogen.Attr(Custom())
+
+    source = typed_dict_source([Value])
+
+    assert f"    value: {rendered}\n" in source
+
+
+def test_typed_dict_source_rejects_none_for_nested_nullable_attr_with_non_none_default() -> None:
+    class Child(halogen.Schema):
+        age = halogen.Attr(halogen.types.Nullable(halogen.types.Int()), default=0)
+
+    class Parent(halogen.Schema):
+        child = halogen.Attr(Child, default={"age": None})
+
+    source = typed_dict_source([Child, Parent])
+
+    assert "    child: Union[ChildData, dict]\n" in source
+
+
+def test_typed_dict_source_uses_functional_syntax_for_non_identifier_keys() -> None:
+    Weird = halogen.Schema(
+        **{
+            "first-name": halogen.Attr(halogen.types.String()),
+            "from": halogen.Attr(halogen.types.String(), required=False),
+        }
+    )
+    Weird.__name__ = "Weird"
+
+    source = typed_dict_source([Weird])
+
+    assert source == textwrap.dedent("""\
+        WeirdData = TypedDict(
+            "WeirdData",
+            {
+                'first-name': str,
+                'from': NotRequired[str],
+            },
+        )
+        """)

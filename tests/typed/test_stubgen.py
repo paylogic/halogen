@@ -118,12 +118,21 @@ def test_module_stub_keeps_typed_dict_when_override_returns_super_result_unchang
         "OutputUnpacked",
         "OutputInMapping",
         "OutputSetInKwargs",
+        "KwargsPassedByName",
+        "ImplicitNoneReturn",
+        "AsyncOverride",
     ],
 )
 def test_module_stub_uses_any_when_override_may_change_result(schema: str) -> None:
     stub = module_stub(overrides, stubbed_modules={overrides.__name__})
 
     assert f"class {schema}(halogen.Schema[Any]): ..." in stub
+
+
+def test_module_stub_types_nested_overriding_schema_as_any() -> None:
+    stub = module_stub(overrides, stubbed_modules={overrides.__name__})
+
+    assert "class NestedOverrideData(TypedDict):\n    item: Any\n" in stub
 
 
 def test_module_stub_copies_typed_dicts_in_the_order_the_schemas_use_them() -> None:

@@ -4,10 +4,10 @@ import datetime
 import sys
 import decimal
 import enum
-from typing import Any, Dict, List, Optional, Type, TypeVar, Union
+from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
 
 import pytest
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import Annotated, NotRequired, TypedDict
 
 import halogen
 from halogen.typing import find_mismatches
@@ -313,3 +313,45 @@ def test_find_mismatches_reads_required_keys_of_postponed_annotations(schema: Ty
     mismatches = find_mismatches(schema)
 
     assert mismatches == []
+
+
+def test_find_mismatches_resolves_multi_parameter_generic_schema_and_type() -> None:
+    U = TypeVar("U")
+    T = TypeVar("T")
+
+    class TaggedType(halogen.types.Type[T], Generic[U, T]):
+        pass
+
+    class IntTag(TaggedType[str, int]):
+        pass
+
+    class TaggedSchema(halogen.Schema[PersonDataT], Generic[U, PersonDataT]):
+        name = halogen.Attr(halogen.types.String())
+
+    class Concrete(TaggedSchema[str, PersonData]):
+        age = halogen.Attr(IntTag())
+
+    assert find_mismatches(Concrete) == []
+
+
+def test_find_mismatches_handles_amount_with_factory_function() -> None:
+    def make_money(currency: str, amount: decimal.Decimal) -> Money:
+        return Money(currency, amount)
+
+    schema = _single_value_schema(halogen.Attr(halogen.types.Amount(["EUR"], make_money)), Money)
+    assert find_mismatches(schema) == []
+
+    unannotated = _single_value_schema(
+        halogen.Attr(halogen.types.Amount(["EUR"], lambda c, a: Money(c, a))),
+        str,
+    )
+    assert find_mismatches(unannotated) == []
+
+
+def test_find_mismatches_handles_user_annotated_types() -> None:
+    class MetaString(halogen.types.Type):
+        def deserialized_type(self) -> Any:
+            return Annotated[str, "meta", "extra"]
+
+    schema = _single_value_schema(halogen.Attr(MetaString(), default="ok"), str)
+    assert find_mismatches(schema) == []

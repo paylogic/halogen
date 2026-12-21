@@ -1,6 +1,6 @@
 """Type checkers infer what halogen types and schemas deserialize.
 
-``assert_type`` does nothing at runtime; ``tox -e typecheck`` runs pyright on this file.
+``assert_type`` does nothing at runtime; ``tox -e py39-typecheck`` runs pyright on this file.
 """
 
 import datetime
