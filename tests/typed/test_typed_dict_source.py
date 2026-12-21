@@ -2,6 +2,7 @@
 
 import sys
 import textwrap
+from types import ModuleType
 from typing import Any, Callable, Literal, Mapping, Optional, Tuple, Union, get_type_hints
 
 import pytest
@@ -127,6 +128,14 @@ def _recursive_tree(default: Any) -> Any:
     return Tree
 
 
+@pytest.fixture
+def generated_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    module = ModuleType("generated_typed_dicts")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    vars(module).update(TypedDict=TypedDict, Optional=Optional, Union=Union)
+    return module
+
+
 @pytest.mark.parametrize(
     ("default", "other_type"),
     [
@@ -135,14 +144,29 @@ def _recursive_tree(default: Any) -> Any:
         ({"name": "leaf", "child": 1}, dict),
     ],
 )
-def test_typed_dict_source_handles_schema_that_nests_itself(default: Any, other_type: type) -> None:
+def test_typed_dict_source_handles_schema_that_nests_itself(
+    default: Any, other_type: type, generated_module: ModuleType
+) -> None:
     tree = _recursive_tree(default)
-    namespace: dict[str, Any] = {"TypedDict": TypedDict, "Optional": Optional, "Union": Union}
 
-    exec(typed_dict_source([tree]), namespace)
+    exec(typed_dict_source([tree]), vars(generated_module))
 
-    data = namespace["TreeData"]
-    assert get_type_hints(data, globalns=namespace)["child"] == Union[data, other_type]
+    data = generated_module.TreeData
+    assert get_type_hints(data)["child"] == Union[data, other_type]
+
+
+def test_typed_dict_source_handles_recursive_list_schema(generated_module: ModuleType) -> None:
+    class Node(halogen.Schema):
+        name = halogen.Attr(halogen.types.String())
+
+    children = halogen.Attr(halogen.types.List(Node))
+    children.name = "children"
+    Node.__attrs__["children"] = children
+
+    exec(typed_dict_source([Node]), vars(generated_module))
+
+    data = generated_module.NodeData
+    assert get_type_hints(data)["children"] == list[data]
 
 
 @pytest.mark.parametrize(

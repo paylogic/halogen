@@ -1,16 +1,18 @@
 """Halogen basic types."""
 
+import collections.abc
 import datetime
 import decimal
 import enum
 import sys
+import types
 import typing
-from types import SimpleNamespace
 from typing import Any, Callable, Generic, Iterable, Optional, TypeVar, Union
 
 import dateutil.parser
 import isodate
 import pytz
+import typing_extensions
 
 from .exceptions import ValidationError
 
@@ -39,23 +41,46 @@ def resolve_type_argument(cls: type, generic: type) -> Any:
             args = tuple(_resolve_forward_ref(arg, klass) for arg in typing.get_args(base))
             if origin is generic and len(args) == 1:
                 resolved = _substitute_type_vars(args[0], substitutions)
-                if not isinstance(resolved, TypeVar):
+                if _is_concrete(resolved):
                     return resolved
             else:
                 params = getattr(origin, "__parameters__", ())
-                if len(params) == len(args) and origin not in bindings:
-                    bindings[origin] = {
-                        param: _substitute_type_vars(arg, substitutions) for param, arg in zip(params, args)
-                    }
+                if len(params) == len(args):
+                    origin_bindings = bindings.setdefault(origin, {})
+                    for param, arg in zip(params, args):
+                        resolved = _substitute_type_vars(arg, substitutions)
+                        if _is_concrete(resolved):
+                            origin_bindings.setdefault(param, resolved)
     return Any
 
 
+def _is_concrete(annotation: Any) -> bool:
+    return not isinstance(annotation, TypeVar) and not getattr(annotation, "__parameters__", ())
+
+
 def _resolve_forward_ref(arg: Any, owner: type) -> Any:
-    if not isinstance(arg, typing.ForwardRef):
+    if isinstance(arg, (str, typing.ForwardRef)):
+        module = sys.modules.get(owner.__module__)
+        globalns = vars(module) if module is not None else {}
+        holder = types.SimpleNamespace(__annotations__={"arg": arg})
+        return typing_extensions.get_type_hints(holder, globalns=globalns, localns={}, include_extras=True)["arg"]
+
+    origin = typing.get_origin(arg)
+    if origin is None or origin in (typing.Literal, typing_extensions.Literal):
         return arg
-    # Generic bases are not part of the class annotations that get_type_hints reads.
-    holder = SimpleNamespace(__annotations__={"arg": arg})
-    return typing.get_type_hints(holder, globalns=vars(sys.modules[owner.__module__]), localns={})["arg"]
+    # Unlike get_args, __args__ flattens Callable parameters and omits Annotated metadata.
+    # Python 3.9 leaves strings in built-in generics unresolved even with get_type_hints.
+    args = getattr(arg, "__args__", ())
+    resolved = tuple(_resolve_forward_ref(inner, owner) for inner in args)
+    if resolved == args:
+        return arg
+    if hasattr(arg, "copy_with"):
+        return arg.copy_with(resolved)
+    if origin is getattr(types, "UnionType", None):
+        return Union[resolved]
+    if origin is collections.abc.Callable and isinstance(typing.get_args(arg)[0], list):
+        return origin[list(resolved[:-1]), resolved[-1]]
+    return origin[resolved]
 
 
 def _substitute_type_vars(annotation: Any, substitutions: typing.Mapping[TypeVar, Any]) -> Any:

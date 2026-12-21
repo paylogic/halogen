@@ -1,10 +1,11 @@
 """Tests for checking a schema against the TypedDict it declares."""
 
+import collections.abc
 import datetime
 import sys
 import decimal
 import enum
-from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
+from typing import Any, Callable, Dict, Generic, List, Literal, Optional, Type, TypeVar, Union
 
 import pytest
 from typing_extensions import Annotated, NotRequired, TypedDict
@@ -354,6 +355,82 @@ def test_deserialized_type_rebinds_reused_type_variable_in_generic_base() -> Non
         pass
 
     assert Ints().deserialized_type() == list[int]
+
+
+def test_deserialized_type_ignores_unparametrized_generic_mixin_before_concrete_base() -> None:
+    T = TypeVar("T")
+
+    class Base(halogen.types.Type[T]):
+        pass
+
+    class Left(Base[T]):
+        pass
+
+    class Right(Base[int]):
+        pass
+
+    class Child(Left, Right):
+        pass
+
+    assert Child().deserialized_type() is int
+
+
+def test_deserialized_type_prefers_concrete_base_over_unbound_container() -> None:
+    T = TypeVar("T")
+
+    class Base(halogen.types.Type[T]):
+        pass
+
+    class Left(Base[list[T]]):
+        pass
+
+    class Right(Base[list[int]]):
+        pass
+
+    class Child(Left, Right):
+        pass
+
+    assert Child().deserialized_type() == list[int]
+
+
+def test_deserialized_type_returns_any_for_unbound_container() -> None:
+    T = TypeVar("T")
+
+    class Unbound(halogen.types.Type[list[T]]):
+        pass
+
+    assert Unbound().deserialized_type() is Any
+
+
+class _ForwardTarget:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("annotation", "expected"),
+    [
+        (Optional["_ForwardTarget"], Optional[_ForwardTarget]),
+        (list["_ForwardTarget"], list[_ForwardTarget]),
+        (Optional[dict[str, "_ForwardTarget"]], Optional[dict[str, _ForwardTarget]]),
+        (Callable[["_ForwardTarget"], int], Callable[[_ForwardTarget], int]),
+        (collections.abc.Callable[["_ForwardTarget"], int], collections.abc.Callable[[_ForwardTarget], int]),
+        (Annotated[list["_ForwardTarget"], "label"], Annotated[list[_ForwardTarget], "label"]),
+        (tuple[Literal["key"], "_ForwardTarget"], tuple[Literal["key"], _ForwardTarget]),
+    ],
+)
+def test_deserialized_type_resolves_nested_forward_reference(annotation: Any, expected: Any) -> None:
+    class Custom(halogen.types.Type[annotation]):
+        pass
+
+    assert Custom().deserialized_type() == expected
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="`X | Y` needs Python 3.10")
+def test_deserialized_type_resolves_forward_reference_in_union() -> None:
+    class Custom(halogen.types.Type[list["_ForwardTarget"] | None]):
+        pass
+
+    assert Custom().deserialized_type() == Optional[list[_ForwardTarget]]
 
 
 def test_find_mismatches_handles_amount_with_factory_function() -> None:
