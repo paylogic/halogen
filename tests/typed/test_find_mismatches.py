@@ -402,6 +402,64 @@ def test_deserialized_type_returns_any_for_unbound_container() -> None:
     assert Unbound().deserialized_type() is Any
 
 
+def test_deserialized_type_keeps_unparametrized_generic_class() -> None:
+    T = TypeVar("T")
+
+    class Box(Generic[T]):
+        pass
+
+    class BoxType(halogen.types.Type[Box]):
+        pass
+
+    class Base(halogen.types.Type[T]):
+        pass
+
+    class WithBox(Base[Box]):
+        pass
+
+    assert BoxType().deserialized_type() is Box
+    assert WithBox().deserialized_type() is Box
+
+
+def test_find_mismatches_checks_list_of_unparametrized_generic_class() -> None:
+    T = TypeVar("T")
+
+    class Box(Generic[T]):
+        pass
+
+    class BoxList(halogen.types.Type[list[Box]]):
+        pass
+
+    schema = _single_value_schema(halogen.Attr(BoxList()), str)
+
+    assert find_mismatches(schema) == ["ValueData key 'value' is str, but Value returns list[Box]."]
+
+
+def test_deserialized_type_substitutes_only_explicit_type_arguments() -> None:
+    T = TypeVar("T")
+
+    class Box(Generic[T]):
+        pass
+
+    class Base(halogen.types.Type[tuple[list[Box], Box[T]]]):
+        pass
+
+    class Child(Base[int]):
+        pass
+
+    assert Child().deserialized_type() == tuple[list[Box], Box[int]]
+
+
+_Tree = List["_Tree"]
+
+
+def test_deserialized_type_stops_expanding_recursive_forward_references() -> None:
+    class TreeType(halogen.types.Type["_Tree"]):
+        pass
+
+    assert TreeType().deserialized_type() == _Tree
+
+
 class _ForwardTarget:
     pass
 

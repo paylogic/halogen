@@ -38,32 +38,39 @@ def resolve_type_argument(cls: type, generic: type) -> Any:
             origin = typing.get_origin(base)
             if not (isinstance(origin, type) and issubclass(origin, generic)):
                 continue
-            args = tuple(_resolve_forward_ref(arg, klass) for arg in typing.get_args(base))
+            args = tuple(_resolve_annotation(arg, klass, substitutions) for arg in typing.get_args(base))
             if origin is generic and len(args) == 1:
-                resolved = _substitute_type_vars(args[0], substitutions)
-                if _is_concrete(resolved):
-                    return resolved
+                if _is_concrete(args[0]):
+                    return args[0]
             else:
                 params = getattr(origin, "__parameters__", ())
                 if len(params) == len(args):
                     origin_bindings = bindings.setdefault(origin, {})
                     for param, arg in zip(params, args):
-                        resolved = _substitute_type_vars(arg, substitutions)
-                        if _is_concrete(resolved):
-                            origin_bindings.setdefault(param, resolved)
+                        if _is_concrete(arg):
+                            origin_bindings.setdefault(param, arg)
     return Any
 
 
 def _is_concrete(annotation: Any) -> bool:
-    return not isinstance(annotation, TypeVar) and not getattr(annotation, "__parameters__", ())
+    if isinstance(annotation, TypeVar):
+        return False
+    # Python 3.9 includes Box's own parameters in list[Box].__parameters__ even though Box is bare.
+    if typing.get_origin(annotation) is None:
+        return True
+    return all(_is_concrete(arg) for arg in getattr(annotation, "__args__", ()))
 
 
-def _resolve_forward_ref(arg: Any, owner: type) -> Any:
-    if isinstance(arg, (str, typing.ForwardRef)):
+def _resolve_annotation(arg: Any, owner: Optional[type], substitutions: typing.Mapping[TypeVar, Any]) -> Any:
+    if owner is not None and isinstance(arg, (str, typing.ForwardRef)):
         module = sys.modules.get(owner.__module__)
         globalns = vars(module) if module is not None else {}
         holder = types.SimpleNamespace(__annotations__={"arg": arg})
-        return typing_extensions.get_type_hints(holder, globalns=globalns, localns={}, include_extras=True)["arg"]
+        arg = typing_extensions.get_type_hints(holder, globalns=globalns, localns={}, include_extras=True)["arg"]
+        # Substitute type variables but don't expand recursive references left by get_type_hints again.
+        owner = None
+    if isinstance(arg, TypeVar):
+        return substitutions.get(arg, arg)
 
     origin = typing.get_origin(arg)
     if origin is None or origin in (typing.Literal, typing_extensions.Literal):
@@ -71,7 +78,7 @@ def _resolve_forward_ref(arg: Any, owner: type) -> Any:
     # Unlike get_args, __args__ flattens Callable parameters and omits Annotated metadata.
     # Python 3.9 leaves strings in built-in generics unresolved even with get_type_hints.
     args = getattr(arg, "__args__", ())
-    resolved = tuple(_resolve_forward_ref(inner, owner) for inner in args)
+    resolved = tuple(_resolve_annotation(inner, owner, substitutions) for inner in args)
     if resolved == args:
         return arg
     if hasattr(arg, "copy_with"):
@@ -81,15 +88,6 @@ def _resolve_forward_ref(arg: Any, owner: type) -> Any:
     if origin is collections.abc.Callable and isinstance(typing.get_args(arg)[0], list):
         return origin[list(resolved[:-1]), resolved[-1]]
     return origin[resolved]
-
-
-def _substitute_type_vars(annotation: Any, substitutions: typing.Mapping[TypeVar, Any]) -> Any:
-    if isinstance(annotation, TypeVar):
-        return substitutions.get(annotation, annotation)
-    params = getattr(annotation, "__parameters__", ())
-    if params and any(param in substitutions for param in params):
-        return annotation[tuple(substitutions.get(param, param) for param in params)]
-    return annotation
 
 
 class Type(Generic[T]):
