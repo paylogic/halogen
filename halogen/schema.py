@@ -2,9 +2,10 @@
 
 import inspect
 from collections import OrderedDict, namedtuple
-from typing import Iterable, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Mapping, Optional, Type, TypeVar, Union, cast, overload
 
 from cached_property import cached_property
+from typing_extensions import Annotated
 
 import halogen
 from halogen import types
@@ -131,6 +132,17 @@ class Attr(object):
 
         self.creation_counter = Attr.creation_counter
         Attr.creation_counter += 1
+
+    if TYPE_CHECKING:
+        # The schema metaclass removes attributes from the class, so this only tells type checkers that the first
+        # parameter of a getter defined in a schema body is the serialized object, not a schema instance.
+        @overload
+        def __get__(self, obj: None, objtype: Optional[type] = None) -> "Attr": ...
+
+        @overload
+        def __get__(self, obj: object, objtype: Optional[type] = None) -> Any: ...
+
+        def __get__(self, obj: Optional[object], objtype: Optional[type] = None) -> Any: ...
 
     @property
     def compartment(self):
@@ -370,7 +382,7 @@ class Curie(object):
 class Embedded(Attr):
     """Embedded attribute of schema."""
 
-    def __init__(self, attr_type: Union["halogen.Schema", "halogen.types.List"], attr=None, curie=None, required=True):
+    def __init__(self, attr_type: Union[Type["_Schema[Any]"], types.List[Any]], attr=None, curie=None, required=True):
         """Embedded constructor.
 
         :param attr_type: Type, Schema or constant that does the type conversion of the attribute.
@@ -410,10 +422,21 @@ class Embedded(Attr):
             raise InvalidSchemaDefinition("Invalid HAL standard definition, need `self` link")
 
 
-class _Schema(types.Type):
+D = TypeVar("D")
+
+
+class _Schema(types.Type[D]):
     """Type for creating schema."""
 
-    def __new__(cls, **kwargs):
+    __attrs__: "OrderedDict[str, Attr]"
+    __class_attrs__: "OrderedDict[str, Attr]"
+
+    if TYPE_CHECKING:
+        # Schemas are not instantiated. A getter defined in a schema body receives the serialized object as its
+        # first parameter, which type checkers take for a schema instance, so let any attribute of it be Any.
+        def __getattr__(self, name: str) -> Any: ...
+
+    def __new__(cls, **kwargs: "Attr") -> "Type[_Schema[Dict[str, Any]]]":
         """Create schema from keyword arguments."""
         schema = type("Schema", (cls,), {"__doc__": cls.__doc__})
         schema.__class_attrs__ = OrderedDict()
@@ -423,10 +446,19 @@ class _Schema(types.Type):
                 attr.name = name
             schema.__class_attrs__[attr.name] = attr
             schema.__attrs__[attr.name] = attr
-        return schema
+        return cast("Type[_Schema[Dict[str, Any]]]", schema)
 
     @classmethod
-    def serialize(cls, value, **kwargs):
+    def deserialized_type(cls) -> Any:  # type: ignore[override]
+        """Return the TypedDict the schema declares, or ``Dict[str, Any]`` when it declares none.
+
+        ``Dict[str, Any]`` is wrapped in ``Annotated`` with the schema, so tools can tell which schema it came from.
+        """
+        typed_dict = types.resolve_type_argument(cls, _Schema)
+        return Annotated[Dict[str, Any], cls] if typed_dict is Any else typed_dict
+
+    @classmethod
+    def serialize(cls, value: Any, **kwargs: Any) -> Dict[str, Any]:  # type: ignore[override]
         result = OrderedDict()
         for attr in cls.__attrs__.values():
             compartment = result
@@ -443,8 +475,23 @@ class _Schema(types.Type):
                 del result[attr.compartment]
         return result
 
+    @overload
     @classmethod
-    def deserialize(cls, value, output=None, **kwargs):
+    def deserialize(cls, value: Any, output: None = None, **kwargs: Any) -> D: ...
+
+    @overload
+    @classmethod
+    def deserialize(cls, value: Any, output: Mapping[Any, Any], **kwargs: Any) -> None: ...
+
+    # An arbitrary object may be None, in which case deserialize returns the data.
+    @overload
+    @classmethod
+    def deserialize(cls, value: Any, output: object, **kwargs: Any) -> Optional[D]: ...
+
+    @classmethod
+    def deserialize(  # type: ignore[override]
+        cls, value: Any, output: Optional[object] = None, **kwargs: Any
+    ) -> Optional[D]:
         """Deserialize the HAL structure into the output value.
 
         :param value: Dict of already loaded json which will be deserialized by schema attributes.
@@ -475,7 +522,8 @@ class _Schema(types.Type):
             raise exceptions.ValidationError(errors)
 
         if output is None:
-            return result
+            # The TypedDict D describes this result; find_mismatches in halogen.typing checks that it does.
+            return cast(D, result)
         for attr in cls.__attrs__.values():
             if attr.name in result:
                 attr.accessor.set(output, result[attr.name])
@@ -521,5 +569,8 @@ class _SchemaType(type):
             cls.__attrs__.update(getattr(base, "__class_attrs__", OrderedDict()))
 
 
-Schema = _SchemaType("Schema", (_Schema,), {"__doc__": _Schema.__doc__})
-"""Schema is the basic class used for setting up schemas."""
+class Schema(_Schema[D], metaclass=_SchemaType):
+    """Schema is the basic class used for setting up schemas.
+
+    Parametrize it with the TypedDict that ``deserialize`` returns, e.g. ``class Person(Schema[PersonData])``.
+    """
