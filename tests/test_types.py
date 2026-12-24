@@ -163,6 +163,13 @@ def test_boolean(value, clean_value, expected):
     assert type_.deserialize(value) is expected
 
 
+@pytest.mark.parametrize("value", [[], {}, 0.5])
+def test_boolean_deserialize_passes_other_values_through(value: object) -> None:
+    result = types.Boolean().deserialize(value)
+
+    assert result is value
+
+
 @pytest.mark.parametrize(
     "value",
     ["not-int", None, "2"],

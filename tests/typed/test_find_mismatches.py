@@ -142,7 +142,7 @@ def _single_value_schema(attr: halogen.Attr, annotation: Any) -> Type[halogen.Sc
 @pytest.mark.parametrize(
     ("attr_type", "annotation"),
     [
-        pytest.param(halogen.types.Boolean(), bool, id="boolean"),
+        pytest.param(halogen.types.Boolean(), object, id="boolean"),
         pytest.param(halogen.types.ISODateTime(), datetime.datetime, id="iso-datetime"),
         pytest.param(halogen.types.ISOUTCDateTime(), datetime.datetime, id="iso-utc-datetime"),
         pytest.param(halogen.types.ISOUTCDate(), datetime.date, id="iso-utc-date"),
@@ -170,6 +170,7 @@ def test_find_mismatches_accepts_annotation_matching_attribute_type(attr_type: A
     [
         pytest.param(halogen.types.Nullable(halogen.types.Int()), int, "Optional[int]", id="nullable-as-plain"),
         pytest.param(halogen.types.Int(), Optional[int], "int", id="plain-as-nullable"),
+        pytest.param(halogen.types.Boolean(), bool, "object", id="boolean-as-bool"),
         pytest.param(halogen.types.List(halogen.types.Int()), List[str], "list[int]", id="list-item"),
         pytest.param(Person, NameOnlyData, "PersonData", id="other-typed-dict"),
     ],

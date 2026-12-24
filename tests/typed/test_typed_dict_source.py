@@ -40,6 +40,29 @@ def test_typed_dict_source_describes_deserialized_data_of_schemas() -> None:
         """)
 
 
+def test_typed_dict_source_does_not_promise_boolean_values() -> None:
+    class Settings(halogen.Schema):
+        enabled = halogen.Attr(halogen.types.Boolean(), default=False)
+        visible = halogen.Attr(halogen.types.Boolean(), required=False)
+
+    class Request(halogen.Schema):
+        settings = halogen.Attr(Settings)
+        flags = halogen.Attr(halogen.types.List(halogen.types.Boolean()))
+
+    source = typed_dict_source([Request, Settings])
+
+    assert source == textwrap.dedent("""\
+        class SettingsData(TypedDict):
+            enabled: object
+            visible: NotRequired[object]
+
+
+        class RequestData(TypedDict):
+            settings: SettingsData
+            flags: list[object]
+        """)
+
+
 def test_typed_dict_source_writes_nested_schemas_before_schemas_that_use_them() -> None:
     source = typed_dict_source([Customer, Address])
 
