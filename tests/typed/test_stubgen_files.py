@@ -47,6 +47,51 @@ def test_write_stubs_writes_stub_next_to_each_schema_module(
     assert "class Person(halogen.Schema[PersonData]): ..." in written[0].read_text(encoding="utf-8")
 
 
+def test_write_stubs_preserves_annotated_helpers_and_dispatch(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package(
+        {
+            "schemas.py": """\
+        from __future__ import annotations
+
+        from pathlib import Path
+        from typing import ClassVar, Optional
+
+        import halogen
+
+
+        class PresetConfig(halogen.Schema):
+            name = halogen.Attr(halogen.types.String())
+
+            @classmethod
+            def build(cls, name: str) -> Path:
+                return Path(name)
+
+
+        class WritePreset(halogen.Schema):
+            config_schema: ClassVar[type[PresetConfig]] = PresetConfig
+
+
+        PRESETS: dict[str, type[WritePreset]] = {"preset": WritePreset}
+
+
+        def build_state(name: str, /, *, source: Optional[Path] = None) -> Path:
+            return source if source is not None else PRESETS[name].config_schema.build(name)
+        """,
+        }
+    )
+
+    written = write_stubs(import_modules([package]), tmp_path / "typings")
+    stub = next(path for path in written if path.suffix == ".pyi").read_text(encoding="utf-8")
+
+    assert "class PresetConfig(halogen.Schema[PresetConfigData]):" in stub
+    assert "    @classmethod\n    def build(cls, name: str) -> Path: ..." in stub
+    assert "    config_schema: ClassVar[type[PresetConfig]]" in stub
+    assert "PRESETS: dict[str, type[WritePreset]]" in stub
+    assert "def build_state(name: str, /, *, source: Optional[Path] = ...) -> Path: ..." in stub
+
+
 def test_write_stubs_removes_generated_stub_of_module_without_schemas(
     make_package: Callable[[Dict[str, str]], str], tmp_path: Path
 ) -> None:

@@ -1183,8 +1183,9 @@ This imports every module of ``myapp`` and writes a stub next to each module tha
 
 Things to know:
 
-* A stub replaces its module for type checkers. Other names in a schema module, such as helper functions, become
-  ``Any`` for code that imports them.
+* A stub replaces its module for type checkers. The generator preserves resolvable annotations on module-level
+  helpers and variables, and on fields and methods declared on schema classes. Other undeclared names still fall
+  back to ``Any``.
 * A schema whose ``deserialize`` override returns the result of ``super().deserialize(...)`` unchanged, for example
   after validating it, keeps its ``TypedDict``. Any other override deserializes to ``Any``, because the generator
   cannot see what it returns. The override may only read the result: passing it to any function, such as

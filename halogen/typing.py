@@ -21,7 +21,9 @@ from typing import (
     AbstractSet,
     Any,
     Callable,
+    ClassVar,
     Dict,
+    Final,
     FrozenSet,
     Iterator,
     List,
@@ -116,6 +118,10 @@ def render(
 
     if origin is Union:
         name = "Union"
+    elif origin is ClassVar:
+        name = "ClassVar"
+    elif origin is Final:
+        name = "Final"
     elif class_name is not None and isinstance(origin, type):
         name = class_name(cast(type, origin))
     else:
