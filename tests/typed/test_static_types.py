@@ -38,7 +38,6 @@ class Untyped(halogen.Schema):
 def test_types_deserialize_to_their_python_type() -> None:
     assert_type(halogen.types.String().deserialize("Ada"), str)
     assert_type(halogen.types.Int().deserialize("1"), int)
-    assert_type(halogen.types.Boolean().deserialize("true"), bool)
     assert_type(halogen.types.ISODateTime().deserialize("2020-01-01T00:00:00"), datetime.datetime)
     assert_type(halogen.types.ISOUTCDateTime().deserialize("2020-01-01T00:00:00Z"), datetime.datetime)
     assert_type(halogen.types.ISOUTCDate().deserialize("2020-01-01"), datetime.date)
@@ -47,6 +46,11 @@ def test_types_deserialize_to_their_python_type() -> None:
     assert_type(halogen.types.Nullable(halogen.types.Int()).deserialize(None), Optional[int])
     assert_type(halogen.types.List(halogen.types.Int()).deserialize([1]), List[int])
     assert_type(halogen.types.List(Person).deserialize([{"name": "Ada"}]), List[PersonData])
+
+
+def test_boolean_deserialization_does_not_promise_bool() -> None:
+    assert_type(halogen.types.Boolean().deserialize("true"), object)
+    assert_type(halogen.types.Boolean().deserialize([]), object)
 
 
 def test_schema_deserializes_to_its_typed_dict() -> None:

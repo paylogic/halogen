@@ -308,7 +308,7 @@ class Int(Type[int]):
         return super().deserialize(value, **kwargs)
 
 
-class Boolean(Type[bool]):
+class Boolean(Type[object]):
     """Boolean schema type."""
 
     def serialize(self, value, **kwargs):
@@ -316,7 +316,7 @@ class Boolean(Type[bool]):
             raise ValueError("None passed, use Nullable type for nullable values")
         return super().serialize(bool(value), **kwargs)
 
-    def deserialize(self, value: Union[str, int, bool, None], **kwargs: Any) -> bool:
+    def deserialize(self, value: object, **kwargs: Any) -> object:
         if value is None:
             raise ValueError("None passed, use Nullable type for nullable values")
 
