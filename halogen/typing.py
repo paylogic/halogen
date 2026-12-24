@@ -17,6 +17,7 @@ import inspect
 import keyword
 import sys
 import types
+from functools import partial
 from typing import (
     AbstractSet,
     Any,
@@ -34,6 +35,7 @@ from typing import (
     Set,
     Tuple,
     Type,
+    TypeVar,
     Union,
     cast,
 )
@@ -74,6 +76,8 @@ def render(
     annotation: Any,
     schema_names: Mapping[type, str] = {},
     class_name: Optional[Callable[[type], str]] = None,
+    *,
+    type_var_name: Optional[Callable[[TypeVar], str]] = None,
 ) -> str:
     """Return the source code for a type annotation.
 
@@ -82,6 +86,7 @@ def render(
         schema_names: Names to use for the data of schemas that declare no TypedDict; any other such schema is
             rendered as ``dict[str, Any]``.
         class_name: Returns the name to write for a class; the bare class name by default.
+        type_var_name: Returns the name to write for a type variable; its bare name by default.
     """
     if annotation is _NONE:
         return "None"
@@ -89,8 +94,12 @@ def render(
         return "Any"
     if annotation is Ellipsis:
         return "..."
+    if type_var_name is not None and isinstance(annotation, TypeVar):
+        return type_var_name(annotation)
+
+    render_item = partial(render, schema_names=schema_names, class_name=class_name, type_var_name=type_var_name)
     if isinstance(annotation, list):
-        return f"[{', '.join(render(item, schema_names, class_name) for item in annotation)}]"
+        return f"[{', '.join(map(render_item, annotation))}]"
 
     origin = _origin(annotation)
     if origin is None:
@@ -102,17 +111,16 @@ def render(
     if origin is Annotated:
         schema = _annotated_schema(annotation)
         if schema is not None:
-            return schema_names.get(schema) or render(arguments[0], schema_names, class_name)
-        return render(arguments[0], schema_names, class_name)
+            return schema_names.get(schema) or render_item(arguments[0])
+        return render_item(arguments[0])
     if origin in _LITERALS:
         rendered_args = ", ".join(
-            f"{render(type(arg), schema_names, class_name)}.{arg.name}" if isinstance(arg, enum.Enum) else repr(arg)
-            for arg in arguments
+            f"{render_item(type(arg))}.{arg.name}" if isinstance(arg, enum.Enum) else repr(arg) for arg in arguments
         )
         return f"Literal[{rendered_args}]"
     if origin is Union and len(arguments) == 2 and _NONE in arguments:
         [nested] = [argument for argument in arguments if argument is not _NONE]
-        return f"Optional[{render(nested, schema_names, class_name)}]"
+        return f"Optional[{render_item(nested)}]"
     if origin is tuple and not arguments:
         return "tuple[()]"
 
@@ -126,7 +134,7 @@ def render(
         name = class_name(cast(type, origin))
     else:
         name = getattr(origin, "__name__", repr(origin))
-    return f"{name}[{', '.join(render(argument, schema_names, class_name) for argument in arguments)}]"
+    return f"{name}[{', '.join(map(render_item, arguments))}]"
 
 
 def find_mismatches(schema: Type[_Schema[Any]]) -> List[str]:
