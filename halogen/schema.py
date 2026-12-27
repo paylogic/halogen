@@ -535,7 +535,8 @@ class _SchemaType(type):
     def __init__(cls, name, bases, clsattrs):
         """Create a new _SchemaType."""
         cls.__class_attrs__ = OrderedDict()
-        curies = set([])
+        # Dict keys deduplicate CURIEs in order of first use.
+        curies = {}
 
         attrs = [(key, value) for key, value in clsattrs.items() if isinstance(value, Attr)]
         attrs.sort(key=lambda attr: attr[1].creation_counter)
@@ -550,7 +551,7 @@ class _SchemaType(type):
             if isinstance(attr, (Link, Embedded)):
                 curie = getattr(attr, "curie", None)
                 if curie is not None:
-                    curies.add(curie)
+                    curies[curie] = None
 
         # Collect CURIEs and create the link attribute
 

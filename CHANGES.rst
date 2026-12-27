@@ -4,6 +4,7 @@ Changelog
 Unreleased
 ----------
 
+* Serialize CURIEs in the order they first appear in a schema.
 * Type ``Boolean.deserialize`` results as ``object`` in annotations and generated stubs, since values other
   than integers and strings can pass through unchanged. Runtime behavior is unchanged.
 
