@@ -1,12 +1,16 @@
 """Tests for writing and checking the stub files of a package."""
 
 import itertools
+import json
+import shutil
+import subprocess
 import textwrap
 from pathlib import Path
 from typing import Callable, Dict
 
 import pytest
 
+import halogen
 from halogen.stubgen import HEADER, HandWrittenStubError, import_modules, main, outdated_stubs, write_stubs
 
 SCHEMAS = """\
@@ -36,6 +40,102 @@ def make_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[D
     return make
 
 
+@pytest.fixture
+def typecheck_stubs(tmp_path: Path) -> Callable[[str, str], None]:
+    pyrefly = shutil.which("pyrefly")
+    if pyrefly is None:
+        pytest.skip("Pyrefly is installed by tox -e py39-typecheck")
+
+    def check(package: str, source: str) -> None:
+        typings = tmp_path / "typings"
+        write_stubs(import_modules([package]), typings)
+        caller = tmp_path / "caller.py"
+        caller.write_text(textwrap.dedent(source), encoding="utf-8")
+        config = tmp_path / "pyrefly.toml"
+        search_path = [typings, tmp_path, Path(halogen.__file__).resolve().parents[1]]
+        config.write_text(f"search-path = {json.dumps([str(path) for path in search_path])}\n", encoding="utf-8")
+
+        result = subprocess.run(
+            [pyrefly, "check", "--config", str(config), str(caller)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    return check
+
+
+def test_typechecks_generated_async_generator(
+    make_package: Callable[[Dict[str, str]], str], typecheck_stubs: Callable[[str, str], None]
+) -> None:
+    package = make_package(
+        {
+            "schemas.py": SCHEMAS
+            + """
+from typing import AsyncIterator
+
+async def stream() -> AsyncIterator[str]:
+    yield "Ada"
+"""
+        }
+    )
+
+    typecheck_stubs(
+        package,
+        f"""\
+        from typing import AsyncIterator
+        from typing_extensions import assert_type
+        from {package}.schemas import stream
+
+        assert_type(stream(), AsyncIterator[str])
+
+        async def collect() -> list[str]:
+            return [name async for name in stream()]
+        """,
+    )
+
+
+def test_typechecks_generated_generic_helper(
+    make_package: Callable[[Dict[str, str]], str], typecheck_stubs: Callable[[str, str], None]
+) -> None:
+    package = make_package(
+        {
+            "schemas.py": SCHEMAS
+            + """
+from datetime import date
+from typing import TypeVar
+
+Text = TypeVar("Text", str, bytes)
+Day = TypeVar("Day", bound="date")
+
+
+def keep(values: list[Text]) -> list[Text]:
+    return values
+
+
+def same_day(value: Day) -> Day:
+    return value
+"""
+        }
+    )
+
+    typecheck_stubs(
+        package,
+        f"""\
+        from datetime import date, datetime
+        from typing_extensions import assert_type
+        from {package}.schemas import keep, same_day
+
+        assert_type(keep(["Ada"]), list[str])
+        assert_type(keep([b"Ada"]), list[bytes])
+        assert_type(same_day(date.today()), date)
+        assert_type(same_day(datetime.now()), datetime)
+        """,
+    )
+
+
 def test_write_stubs_writes_stub_next_to_each_schema_module(
     make_package: Callable[[Dict[str, str]], str], tmp_path: Path
 ) -> None:
@@ -45,6 +145,51 @@ def test_write_stubs_writes_stub_next_to_each_schema_module(
 
     assert written == [tmp_path / package / "schemas.pyi"]
     assert "class Person(halogen.Schema[PersonData]): ..." in written[0].read_text(encoding="utf-8")
+
+
+def test_write_stubs_preserves_annotated_helpers_and_dispatch(
+    make_package: Callable[[Dict[str, str]], str], tmp_path: Path
+) -> None:
+    package = make_package(
+        {
+            "schemas.py": """\
+        from __future__ import annotations
+
+        from pathlib import Path
+        from typing import ClassVar, Optional
+
+        import halogen
+
+
+        class PresetConfig(halogen.Schema):
+            name = halogen.Attr(halogen.types.String())
+
+            @classmethod
+            def build(cls, name: str) -> Path:
+                return Path(name)
+
+
+        class WritePreset(halogen.Schema):
+            config_schema: ClassVar[type[PresetConfig]] = PresetConfig
+
+
+        PRESETS: dict[str, type[WritePreset]] = {"preset": WritePreset}
+
+
+        def build_state(name: str, /, *, source: Optional[Path] = None) -> Path:
+            return source if source is not None else PRESETS[name].config_schema.build(name)
+        """,
+        }
+    )
+
+    written = write_stubs(import_modules([package]), tmp_path / "typings")
+    stub = next(path for path in written if path.suffix == ".pyi").read_text(encoding="utf-8")
+
+    assert "class PresetConfig(halogen.Schema[PresetConfigData]):" in stub
+    assert "    @classmethod\n    def build(cls, name: str) -> Path: ..." in stub
+    assert "    config_schema: ClassVar[type[PresetConfig]]" in stub
+    assert "PRESETS: dict[str, type[WritePreset]]" in stub
+    assert "def build_state(name: str, /, *, source: Optional[Path] = ...) -> Path: ..." in stub
 
 
 def test_write_stubs_removes_generated_stub_of_module_without_schemas(
