@@ -32,6 +32,24 @@ def test_curies():
     }
 
 
+def test_curies_follow_first_use_order():
+    """Repeated references to a CURIE keep its original position."""
+    catalog = halogen.Curie(name="catalog", href="/catalog/{rel}")
+    sales = halogen.Curie(name="sales", href="/sales/{rel}")
+
+    for first, second in [(catalog, sales), (sales, catalog)]:
+
+        class Schema(halogen.Schema):
+            item = halogen.Link("/item", curie=first)
+            order = halogen.Link("/order", curie=second)
+            stock = halogen.Link("/stock", curie=first)
+
+        assert Schema.serialize({})["_links"]["curies"] == [
+            {"name": first.name, "href": first.href},
+            {"name": second.name, "href": second.href},
+        ]
+
+
 def test_constant_href():
     """Test if serializing a constant attribute works correctly."""
 
