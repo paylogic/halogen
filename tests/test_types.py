@@ -214,10 +214,32 @@ def test_amount_valid(value, expected):
 
 
 @pytest.mark.parametrize("value", [None])
-def test_amount_invalid(value):
+def test_amount_none(value):
     type_ = types.Amount(currencies=["EUR"], amount_class=dict)
     with pytest.raises(ValueError):
         type_.deserialize(value)
+
+
+@pytest.mark.parametrize("error", [decimal.InvalidOperation(), RuntimeError("constructor failed")])
+def test_amount_constructor_failure_is_a_field_error(error):
+    class Payment(Schema):
+        total = Attr(types.Amount(currencies=["EUR"], amount_class=mock.Mock(side_effect=error)))
+
+    with pytest.raises(ValidationError) as exc:
+        Payment.deserialize({"total": "EUR12.34"})
+
+    field_error = exc.value.errors[0]
+    assert field_error.attr == "total"
+    assert isinstance(field_error.errors[0], ValueError)
+    assert field_error.errors[0].__cause__ is error
+
+
+@pytest.mark.parametrize("error", [ValueError("invalid amount"), ValidationError("invalid amount")])
+def test_amount_preserves_constructor_validation_errors(error):
+    type_ = types.Amount(currencies=["EUR"], amount_class=mock.Mock(side_effect=error))
+    with pytest.raises(type(error)) as exc:
+        type_.deserialize("EUR12.34")
+    assert exc.value is error
 
 
 def test_amount_serialize():

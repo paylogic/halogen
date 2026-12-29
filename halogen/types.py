@@ -433,7 +433,12 @@ class Amount(Type[A]):
         if amount.as_tuple().exponent < -2:
             raise ValueError("'{amount}' has more than 2 decimal places.".format(amount=amount))
 
-        value = self.amount_class(currency=currency, amount=amount)
+        try:
+            value = self.amount_class(currency=currency, amount=amount)
+        except (ValueError, ValidationError):
+            raise
+        except Exception as exc:
+            raise ValueError("Value cannot be parsed to Amount.") from exc
         return super().deserialize(value)
 
 
